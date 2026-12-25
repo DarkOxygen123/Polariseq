@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **Covariates in comparisons.** `ps.tl.compare_conditions(..., covariates=["sex", "age", "batch"])`
+  adjusts the pseudobulk test for properties of the samples. Log fold changes, t statistics and p-values
+  match limma within 10⁻¹¹ relative on generated datasets. Without `covariates` the results are
+  unchanged.
+
+- **Cell-type proportions between conditions.** `ps.tl.compare_proportions` tests whether each cell
+  type's share of the cells differs between conditions, with donors as replicates, for paired designs
+  and with covariates. It follows the steps of propeller (Phipson et al. 2022, Bioinformatics) and tests
+  each condition against the reference. It has not been compared with propeller's own package, speckle.
+
 - **Analytic Pearson residuals** (Lause, Berens & Kobak 2021, Genome Biology).
   `ps.pp.highly_variable_genes(flavor="pearson_residuals")` ranks genes from the raw counts by the variance
   of their residuals without building the dense matrix, in memory or out of core, with `theta`, `clip` and

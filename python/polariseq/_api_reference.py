@@ -26,7 +26,7 @@ _DATA_ATTRIBUTES = [
     ("obsm", "dict[str, array]", "Per-cell embeddings: `X_pca`, `X_pca_harmony`, `X_umap`."),
     ("obsp", "dict[str, sparse]", "Cell-by-cell graphs: `connectivities`, `distances`."),
     ("uns", "dict", "Everything else: each step's parameters and results (`hvg`, `pca`, `leiden`, "
-     "`scrublet`, `compare_conditions`, `rank_genes_groups`, ...)."),
+     "`scrublet`, `compare_conditions`, `compare_proportions`, `rank_genes_groups`, ...)."),
     ("n_obs / n_vars / shape", "int / tuple", "Cells, genes, and both."),
     ("mode", "str", "`'memory'` or `'out-of-core'`: where the analysis runs (chosen by the planner "
      "unless given to `read_h5ad`)."),
@@ -313,8 +313,8 @@ def reference() -> str:
                    "(`harmony_integrate`), the neighbour graph."),
             ("tl", "Tools on the neighbour graph and the clusters: `leiden`, `umap`, markers "
                    "(`rank_genes_groups`), annotation and curation, `paris`, `paga`, `dpt`, and "
-                   "comparisons of conditions (`compare_conditions`) and of analyses "
-                   "(`compare_analyses`)."),
+                   "comparisons of conditions (`compare_conditions`, `compare_proportions`) and of "
+                   "analyses (`compare_analyses`)."),
             ("get", "Tables taken out of an analysis.")):
         heading(f"`ps.{ns}`", about)
         for name, fn in _public(type(getattr(ps, ns))):

@@ -285,7 +285,31 @@ condition and cell type, and the sums are tested as bulk RNA-seq samples, the wa
 them. The results match edgeR's and limma's: the same genes, with p-values within 1e-11, on 350
 generated datasets. The raw counts are read once, from memory or from the store on disk.
 
+With `covariates`, the linear model of each cell type also holds properties of the samples, as in
+limma's `model.matrix(~ sex + age + condition)`. A numeric column enters as one number; any other
+column as one indicator for each value after the first. The expression filter still groups the samples
+by condition. A column that adds nothing in a cell type is left out there, and a condition that cannot
+be told apart from the covariates or replicates is not tested. Log fold changes, t statistics and
+p-values match limma's within 1e-11 on generated datasets.
+
 Python: [`ps.tl.compare_conditions`](api/tl/compare_conditions.md), [`ps.get.pseudobulk`](api/get/pseudobulk.md) · Rust: <a href="../rust/api/polariseq_core/pseudobulk/"><code>polariseq_core::pseudobulk</code></a>
+
+### Cell-type proportions
+
+*After propeller (Phipson et al. 2022), with linear models and empirical Bayes (Smyth 2004).*
+
+Tests whether the share of each cell type differs between conditions, with the donors as replicates.
+For each sample (one donor under one condition), the share of its cells in each type is computed,
+zero included. The shares are transformed, either to log odds after adding 0.5 to every count
+(`"logit"`) or to the arcsine of their square root (`"asin"`), and each cell type is fitted with the
+design used for pseudobulk testing. The variances of the cell types are moderated toward a common
+value, without a trend on the mean. The moderation is ordinary, not robust, empirical Bayes.
+Each condition is tested against the reference; propeller tests more than two groups together (ANOVA).
+Benjamini–Hochberg adjustment runs over the cell
+types of each condition. The results match those of limma's `lmFit` and `eBayes` on the same
+transformed shares within 1e-11 on generated datasets.
+
+Python: [`ps.tl.compare_proportions`](api/tl/compare_proportions.md) · Rust: <a href="../rust/api/polariseq_core/proportions/"><code>polariseq_core::proportions</code></a>
 
 ### Cluster graph
 
@@ -365,6 +389,8 @@ Python: [`ps.tl.compare_analyses`](api/tl/compare_analyses.md)
 - Phipson, B., Lee, S., Majewski, I. J., Alexander, W. S. & Smyth, G. K. Robust hyperparameter estimation
   protects against hypervariable genes and improves power to detect differential expression.
   *Ann. Appl. Stat.* 10, 946–963 (2016).
+- Phipson, B., Sim, C. B., Porrello, E. R., Hewitt, A. W., Powell, J. & Oshlack, A. propeller: testing for
+  differences in cell type proportions in single cell data. *Bioinformatics* 38, 4720–4726 (2022).
 - Ritchie, M. E. et al. limma powers differential expression analyses for RNA-sequencing and microarray
   studies. *Nucleic Acids Res.* 43, e47 (2015).
 - Robinson, M. D., McCarthy, D. J. & Smyth, G. K. edgeR: a Bioconductor package for differential
