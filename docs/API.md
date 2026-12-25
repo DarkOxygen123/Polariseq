@@ -15,6 +15,7 @@ import polariseq as ps
 | `ps.pp` | preprocessing: quality control, filters, doublets, normalization, gene selection, PCA, integration, the neighbour graph |
 | `ps.tl` | tools: clustering, embedding, markers, annotation, curation, trajectories, comparisons |
 | `ps.get` | tables taken out of an analysis |
+| `ps.bulk` | bulk RNA-seq from count tables: reading, quality control, comparisons |
 | `ps.pl` | plots (the `plot` extra: `pip install "polariseq[plot]"`) |
 
 ## Using it well
@@ -1153,6 +1154,223 @@ The table edgeR, DESeq2 or limma test: one row per combination of `groupby`, `co
 
 **Returns:** An analysis with one row per combination (`obs` names its cell type, condition and replicate, and holds `n_cells`), the summed counts in `X` and the genes in `var_names`.
 
+## `ps.bulk`
+
+Bulk RNA-seq from count tables: the readers return a `BulkData` (counts, sample sheet, genes); `qc`,
+`log_cpm` and `pca` look at the samples; `compare` tests genes between groups. It takes raw counts
+(or salmon and kallisto estimates), not normalised values.
+
+### `ps.bulk.BulkData`
+
+```python
+ps.bulk.BulkData(counts: np.ndarray, samples: pd.DataFrame = None, genes: pd.DataFrame = None) -> None
+```
+
+Counts for a set of bulk samples, with their sample sheet and genes.
+
+| argument | type | default | meaning |
+|---|---|---|---|
+| `counts` | np.ndarray | required | Samples x genes. A DataFrame (index = sample names, columns = gene ids) or a 2-D array. For a table with genes in rows use `from_frame`. |
+| `samples` | pd.DataFrame | `None` | One row per sample, indexed by sample name: the sample sheet. |
+| `genes` | pd.DataFrame | `None` | One row per gene, indexed by gene id, with any annotation such as `symbol` or `length`. |
+
+**Raises:** ValueError: Counts that are negative, not numbers, or that look log transformed or normalised; repeated sample names.
+
+### `ps.bulk.from_frame`
+
+```python
+ps.bulk.from_frame(counts: pd.DataFrame, samples = None, genes: pd.DataFrame = None, *, genes_in: str = 'rows') -> BulkData
+```
+
+Build a `BulkData` from a DataFrame of counts.
+
+| argument | type | default | meaning |
+|---|---|---|---|
+| `counts` | pd.DataFrame | required | Raw counts, with gene ids and sample names as the index and columns. |
+| `samples` |  | `None` | The sample sheet: a path or a DataFrame, matched to the counts by sample name. A column called `sample` holds the names, otherwise the index (or the first column) does. |
+| `genes` | pd.DataFrame | `None` | Annotation indexed by gene id (`symbol`, `length`, ...). |
+| `genes_in` | str | `'rows'` | `"rows"` (genes x samples, the usual count matrix) or `"columns"` (samples x genes). |
+
+**Returns:** The counts, sample sheet and genes together.
+
+**Raises:** ValueError: Samples that do not match by name, or values that are not raw counts.
+
+### `ps.bulk.read_counts`
+
+```python
+ps.bulk.read_counts(path, *, samples = None, genes_in: str = 'rows', gene_names: str = None, annotation = None, sep: str = None) -> BulkData
+```
+
+Read a count table from a csv or tsv file, plain or gzipped.
+
+The first column holds the gene ids (or the sample names with `genes_in="columns"`). Columns with annotation names such as `symbol`, `gene_name`, `length` or `biotype` are kept with the genes; every other column must be a sample.
+
+| argument | type | default | meaning |
+|---|---|---|---|
+| `path` |  | required | The count table. |
+| `samples` |  | `None` | The sample sheet, a path or a DataFrame, matched by sample name. A column called `sample` holds the names, otherwise the first column does. |
+| `genes_in` | str | `'rows'` | `"rows"` (one row per gene) or `"columns"`. |
+| `gene_names` | str | `None` | A column of the file holding gene symbols. |
+| `annotation` |  | `None` | Other columns that describe genes and are not samples. |
+| `sep` | str | `None` | Column separator; read from the header line when not given. |
+
+**Returns:** The counts, sample sheet and genes together.
+
+**Raises:** ValueError: Samples that do not match by name, or values that are not raw counts.
+
+### `ps.bulk.read_featurecounts`
+
+```python
+ps.bulk.read_featurecounts(path, *, samples = None, clean_names: bool = True) -> BulkData
+```
+
+Read the gene count table written by featureCounts.
+
+The comment line is skipped, `Chr`, `Start`, `End`, `Strand` and `Length` are kept with the genes, and the BAM paths in the header become sample names: `aligned/ctrl_1.sorted.bam` is read as `ctrl_1`.
+
+| argument | type | default | meaning |
+|---|---|---|---|
+| `path` |  | required | The featureCounts output (not the `.summary` file). |
+| `samples` |  | `None` | The sample sheet, a path or a DataFrame, matched by sample name. |
+| `clean_names` | bool | `True` | Turn BAM paths into sample names; `False` keeps the column names as they are. |
+
+**Returns:** The counts, sample sheet and genes together.
+
+**Raises:** ValueError: A file without featureCounts' columns, or samples that do not match by name.
+
+### `ps.bulk.read_salmon`
+
+```python
+ps.bulk.read_salmon(files, *, samples = None, tx2gene = None, counts: str = 'lengthScaledTPM', ignore_version: bool = False) -> BulkData
+```
+
+Read one salmon quantification file per sample into gene counts.
+
+Gene files (`quant.genes.sf`) are read as they are. Transcript files (`quant.sf`) are added up to genes with `tx2gene`.
+
+| argument | type | default | meaning |
+|---|---|---|---|
+| `files` |  | required | A dict of sample name to file, or a list of files; from a list the sample name is the folder of `quant.sf`, or the file name. |
+| `samples` |  | `None` | The sample sheet, a path or a DataFrame, matched by sample name. |
+| `tx2gene` |  | `None` | A table (path or DataFrame) with the transcript id in the first column and the gene id in the second. A third column called `symbol` or `gene_name` is kept. |
+| `counts` | str | `'lengthScaledTPM'` | `"lengthScaledTPM"` (the default): TPM times the gene's average length over samples, scaled to each sample's number of estimated reads, so a change in which transcripts are used does not look like a change in expression. `"raw"`: the estimated counts. |
+| `ignore_version` | bool | `False` | Match transcript ids without their version number (`ENST00000456328.2` as `ENST00000456328`). |
+
+**Returns:** The counts, sample sheet and genes. Their `length` is the mean effective length over the samples in which the gene has TPM (NaN if it has none in any), or over all samples when gene files are read.
+
+**Raises:** ValueError: Files that do not share one reference, or transcripts that tx2gene does not know.
+
+### `ps.bulk.read_kallisto`
+
+```python
+ps.bulk.read_kallisto(files, *, samples = None, tx2gene = None, counts: str = 'lengthScaledTPM', ignore_version: bool = False) -> BulkData
+```
+
+Read one kallisto `abundance.tsv` per sample into gene counts.
+
+| argument | type | default | meaning |
+|---|---|---|---|
+| `files` |  | required | A dict of sample name to file, or a list of files; from a list the sample name is the folder of `abundance.tsv`, or the file name. |
+| `samples` |  | `None` | The sample sheet, a path or a DataFrame, matched by sample name. |
+| `tx2gene` |  | `None` | A table (path or DataFrame) with the transcript id in the first column and the gene id in the second. A third column called `symbol` or `gene_name` is kept. |
+| `counts` | str | `'lengthScaledTPM'` | `"lengthScaledTPM"` (the default) or `"raw"`; see `read_salmon`. |
+| `ignore_version` | bool | `False` | Match transcript ids without their version number. |
+
+**Returns:** The counts, sample sheet and genes. Their `length` is the mean effective length over the samples in which the gene has TPM (NaN if it has none in any), or over all samples when gene files are read.
+
+**Raises:** ValueError: Files that do not share one reference, or transcripts that tx2gene does not know.
+
+### `BulkData.drop`
+
+```python
+BulkData.drop(samples) -> BulkData
+```
+
+A copy without the named sample(s), for example one that failed QC.
+
+| argument | type | default | meaning |
+|---|---|---|---|
+| `samples` |  | required | A sample name or a list of them. |
+
+### `ps.bulk.qc`
+
+```python
+ps.bulk.qc(data: BulkData, *, n_top: int = 50) -> pd.DataFrame
+```
+
+One row per sample: depth, genes seen, and the TMM factor.
+
+| argument | type | default | meaning |
+|---|---|---|---|
+| `data` | BulkData | required | The counts. |
+| `n_top` | int | `50` | How many of each sample's largest genes `top_share` adds up. |
+
+**Returns:** A table indexed by sample with `library_size` (total counts), `genes_detected` (genes with a count above zero), `top_share` (the fraction of the counts in the sample's `n_top` largest genes), `tmm_factor` and, when mitochondrial genes can be told from their names or chromosome, `mito_share`.
+
+### `ps.bulk.log_cpm`
+
+```python
+ps.bulk.log_cpm(data: BulkData, *, prior_count: float = 2.0, normalize: bool = True) -> pd.DataFrame
+```
+
+log2 counts per million, for plots and clustering (not for testing).
+
+The same as edgeR's `cpm(log=TRUE)`.
+
+| argument | type | default | meaning |
+|---|---|---|---|
+| `data` | BulkData | required | The counts. |
+| `prior_count` | float | `2.0` | A small count added to every gene so that zeros have a logarithm and low counts are pulled together. |
+| `normalize` | bool | `True` | Multiply each library size by its TMM factor first. |
+
+**Returns:** A table of samples x genes.
+
+### `ps.bulk.pca`
+
+```python
+ps.bulk.pca(data: BulkData, *, n_top: int = 500, n_comps: int = 10) -> pd.DataFrame
+```
+
+Principal components of the samples.
+
+Takes the `n_top` genes whose log-CPM varies most between samples, centres each gene (without scaling it) and projects the samples. The sign of each component is chosen so that its largest gene weight is positive, so a rerun gives the same picture.
+
+| argument | type | default | meaning |
+|---|---|---|---|
+| `data` | BulkData | required | The counts. |
+| `n_top` | int | `500` | Number of most variable genes used. |
+| `n_comps` | int | `10` | Number of components, at most one less than the number of samples. |
+
+**Returns:** A table indexed by sample with columns `PC1`, `PC2`, ...; `.attrs["explained_variance_ratio"]` is each component's share of the variance of the genes used, and `.attrs["genes"]` names them.
+
+**Raises:** ValueError: Fewer than two samples.
+
+### `ps.bulk.compare`
+
+```python
+ps.bulk.compare(data: BulkData, formula: str = '~ condition', *, contrast = None, method: str = 'voom', filter: bool = True, min_count: float = 10.0, min_total_count: float = 15.0, prior_count: float = 3.0, span: float | None = None) -> pd.DataFrame
+```
+
+Test which genes differ between groups of samples.
+
+Lowly expressed genes are removed (edgeR's `filterByExpr`, judged by the design), library sizes are recomputed on the genes kept and scaled by TMM, and a linear model is fitted per gene with limma's moderated t-test.
+
+| argument | type | default | meaning |
+|---|---|---|---|
+| `data` | BulkData | required | The counts. |
+| `formula` | str | `'~ condition'` | The design, over columns of the sample sheet: `"~ condition"`, `"~ batch + condition"`, `"~ donor + treatment"`, `"~ 0 + group"`, `"~ a * b"`. `C(x)` treats a numeric column as labels. |
+| `contrast` |  | `None` | What to compare. `(column, level, reference)`: a positive `log2_fold_change` means higher in `level` than in `reference`. Or the name of a design coefficient, or a dict of coefficient weights, or a dict of name to any of these for several comparisons. Not needed when the formula is one categorical column: every level is then compared with the first one (a categorical column's first category, otherwise the first in sorted order). |
+| `method` | str | `'voom'` | `"voom"` (precision weights per count; the safer choice, and the one to use when library sizes differ a lot) or `"trend"` (log-CPM with a variance trend; for similar library sizes). |
+| `filter` | bool | `True` | Remove genes with too few counts to test. |
+| `min_count` | float | `10.0` | A gene must reach about this many counts in as many samples as the smallest group has. |
+| `min_total_count` | float | `15.0` | A gene's smallest total over all samples. |
+| `prior_count` | float | `3.0` | The count added before the logarithm with `method="trend"` (voom has its own of 0.5). |
+| `span` | float \| None | `None` | Smoothness of the mean-variance trend that voom fits: the fraction of genes used around each point. By default it is chosen from the number of genes tested, by the rule limma documents for `chooseLowessSpan` (the default of `voom` in limma 3.68). `span=0.5` is `voom(..., adaptive.span=FALSE)`. |
+
+**Returns:** One row per gene and comparison: `comparison`, `gene`, `symbol` (when known), `log2_fold_change`, `mean_expression` (average log2-CPM), `t`, `p_value` and `adj_p_value` (Benjamini-Hochberg, within each comparison), sorted by comparison and then p-value. `.attrs` records the method, formula, design columns, contrast weights, degrees of freedom, TMM factors, number of genes tested and, for voom, the mean-variance trend.
+
+**Raises:** KeyError: A column, level or coefficient that does not exist. ValueError: A confounded design, no replicates, or too few genes.
+
 ## `ps.pl`
 
 Plots. Every function takes `show=` and `save=` (a file path); most take `ax=` to draw into an
@@ -1330,6 +1548,48 @@ Each gene's mean expression against its variability, with the selected genes hig
 
 **Returns:** The Matplotlib axis.
 
+### `ps.pl.ma`
+
+```python
+ps.pl.ma(result: Any, group: str | None = None, *, n_labels: int = 10, alpha: float = 0.05, min_log2_fold_change: float = 1.0, ax: Any | None = None, show: bool = True, save: str | None = None, **kw) -> Any
+```
+
+Fold change against mean expression for one bulk comparison (MA plot).
+
+Each gene of a `ps.bulk.compare` table is one dot: its average log2 counts per million along x and its log2 fold change along y. Genes past both thresholds are colored as in `volcano`, and the most significant are named.
+
+| argument | type | default | meaning |
+|---|---|---|---|
+| `result` | Any | required | The table `ps.bulk.compare` returns. |
+| `group` | str \| None | `None` | The comparison to show (required when the table holds several). |
+| `n_labels` | int | `10` | Genes named, the most significant first. |
+| `alpha` | float | `0.05` | Adjusted p-value threshold. |
+| `min_log2_fold_change` | float | `1.0` | Absolute log2 fold change threshold. |
+| `ax` | Any \| None | `None` | A Matplotlib axis to draw into (default: a new figure). |
+| `show` | bool | `True` | Show the figure (`plt.show()`); `False` to keep drawing on it or only save it. |
+| `save` | str \| None | `None` | A file to write the figure to; the extension sets the format (`.png`, `.pdf`, `.svg`). |
+
+**Returns:** The Matplotlib axis.
+
+### `ps.pl.mean_variance`
+
+```python
+ps.pl.mean_variance(result: Any, *, ax: Any | None = None, show: bool = True, save: str | None = None, **kw) -> Any
+```
+
+The mean-variance trend voom fitted in a `ps.bulk.compare` run.
+
+Each dot is one tested gene: its average log2 count, and the square root of its residual standard deviation. The line is the trend whose values become the weights. A curve that falls smoothly is what to expect; a hump or a rise at the low end says the filter let too many low counts through.
+
+| argument | type | default | meaning |
+|---|---|---|---|
+| `result` | Any | required | The table `ps.bulk.compare` returned with `method="voom"`. |
+| `ax` | Any \| None | `None` | A Matplotlib axis to draw into (default: a new figure). |
+| `show` | bool | `True` | Show the figure (`plt.show()`); `False` to keep drawing on it or only save it. |
+| `save` | str \| None | `None` | A file to write the figure to; the extension sets the format (`.png`, `.pdf`, `.svg`). |
+
+**Returns:** The Matplotlib axis.
+
 ### `ps.pl.overview`
 
 ```python
@@ -1468,6 +1728,30 @@ ps.pl.rank_genes_groups(adata, n_genes=8)
 | `key` | str | `'rank_genes_groups'` | Where in `uns` the ranking is. |
 
 **Returns:** A list of axes, one per group; the axis given as `ax`, when one is.
+
+### `ps.pl.sample_pca`
+
+```python
+ps.pl.sample_pca(data: Any, color: str | None = None, *, n_top: int = 500, components: tuple = (1, 2), labels: bool | None = None, palette: list | None = None, ax: Any | None = None, show: bool = True, save: str | None = None, **kw) -> Any
+```
+
+Bulk samples on two principal components, colored by a sample column.
+
+The components are those of `ps.bulk.pca`: the `n_top` most variable genes on the log-CPM scale, centred. Each axis says which share of the variance of those genes it carries.
+
+| argument | type | default | meaning |
+|---|---|---|---|
+| `data` | Any | required | A `ps.bulk.BulkData`. |
+| `color` | str \| None | `None` | A column of the sample sheet: categories get their own colors, numbers a color scale. |
+| `n_top` | int | `500` | Number of most variable genes used. |
+| `components` | tuple | `(1, 2)` | The two components to draw, counted from 1. |
+| `labels` | bool \| None | `None` | Name each dot; by default when there are at most 24 samples. |
+| `palette` | list \| None | `None` | Colors for the categories. |
+| `ax` | Any \| None | `None` | A Matplotlib axis to draw into (default: a new figure). |
+| `show` | bool | `True` | Show the figure (`plt.show()`); `False` to keep drawing on it or only save it. |
+| `save` | str \| None | `None` | A file to write the figure to; the extension sets the format (`.png`, `.pdf`, `.svg`). |
+
+**Returns:** The Matplotlib axis.
 
 ### `ps.pl.scatter_qc`
 
@@ -1624,14 +1908,14 @@ With `split_by` (for example `"condition"`) each group's violin is split by that
 ps.pl.volcano(result: Any, group: str | None = None, *, condition: str | None = None, n_labels: int = 10, alpha: float = 0.05, min_log2_fold_change: float = 1.0, ax: Any | None = None, show: bool = True, save: str | None = None, key: str = 'compare_conditions', **kw) -> Any
 ```
 
-Fold change against significance for one cell type's comparison.
+Fold change against significance for one comparison.
 
-`result` is the table `ps.tl.compare_conditions` returns, or the data it was run on. Genes past both thresholds (`adj_p_value < alpha` and `|log2 fold change| >= min_log2_fold_change`) are colored, up and down, and the most significant are named.
+`result` is the table `ps.tl.compare_conditions` returns (or the data it was run on), or the table `ps.bulk.compare` returns. Genes past both thresholds (`adj_p_value < alpha` and `|log2 fold change| >= min_log2_fold_change`) are colored, up and down, and the most significant are named.
 
 | argument | type | default | meaning |
 |---|---|---|---|
-| `result` | Any | required | The table `ps.tl.compare_conditions` returns, or the analysis it was run on. |
-| `group` | str \| None | `None` | The cell type to show (required when the table holds several). |
+| `result` | Any | required | The table `ps.tl.compare_conditions` or `ps.bulk.compare` returns, or the analysis `compare_conditions` was run on. |
+| `group` | str \| None | `None` | The cell type to show, or for a bulk table the comparison (required when the table holds several). |
 | `condition` | str \| None | `None` | The condition to show, when several were compared. |
 | `n_labels` | int | `10` | Genes named, the most significant first. |
 | `alpha` | float | `0.05` | Adjusted p-value threshold. |

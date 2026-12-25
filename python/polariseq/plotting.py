@@ -1661,16 +1661,32 @@ def _group_order(values: Any) -> list:
     return sorted(set(np.asarray(values).tolist()), key=key)
 
 
-def _place_labels(ax, points: list[tuple[float, float, str]], fontsize: float, color) -> None:
+def _place_labels(ax, points: list[tuple[float, float, str]], fontsize: float, color, *,
+                  inside: bool = False, dots: list[tuple[float, float]] | None = None) -> None:
     """Name points without overlapping labels: each label takes the first of a
     few offsets around its point whose box is free, with a leader line when
-    it had to move away."""
+    it had to move away.
+
+    ``inside`` keeps labels within the axes and ``dots`` keeps them off those
+    points; both try some offsets farther out as well."""
+    from matplotlib.text import Text
+
     fig = ax.figure
     fig.canvas.draw()
     renderer = fig.canvas.get_renderer()
     placed = []
     offsets = [(4, 2), (4, -9), (-4, 2), (-4, -9), (8, 12), (8, -18), (-8, 12), (-8, -18),
                (14, 22), (14, -28), (-14, 22), (-14, -28), (20, 34), (-20, 34)]
+    if inside or dots:
+        # Rings farther out, for crowded points; a leader line joins each back.
+        offsets += [(round(r * np.cos(a)), round(r * np.sin(a))) for r in (24, 36, 50, 66)
+                    for a in np.radians([0, 180, 35, 145, -35, -145, 70, 110, -70, -110])]
+    if dots:
+        from matplotlib.transforms import Bbox
+
+        half = 2.8 * fig.dpi / 72
+        placed += [Bbox.from_extents(a - half, b - half, a + half, b + half) for a, b in ax.transData.transform(dots)]
+    frame = ax.get_window_extent(renderer)
     for x, y, text in points:
         for k, (dx, dy) in enumerate(offsets):
             t = ax.annotate(text, (x, y), xytext=(dx, dy), textcoords="offset points",
@@ -1678,8 +1694,13 @@ def _place_labels(ax, points: list[tuple[float, float, str]], fontsize: float, c
                             ha="left" if dx >= 0 else "right",
                             arrowprops=(dict(arrowstyle="-", color=color, lw=0.4,
                                              shrinkA=0, shrinkB=2) if k >= 4 else None))
-            box = t.get_window_extent(renderer).expanded(1.05, 1.15)
-            if not any(box.overlaps(b) for b in placed):
+            box = t.get_window_extent(renderer)
+            if dots:  # the text alone: a leader line always touches its own dot
+                box = Text.get_window_extent(t, renderer)
+            box = box.expanded(1.05, 1.15)
+            fits = not inside or (box.x0 >= frame.x0 and box.x1 <= frame.x1
+                                  and box.y0 >= frame.y0 and box.y1 <= frame.y1)
+            if fits and not any(box.overlaps(b) for b in placed):
                 placed.append(box)
                 break
             t.remove()
@@ -1904,20 +1925,33 @@ def _result_table(result: Any, key: str = "compare_conditions") -> pd.DataFrame:
     return result.uns[key]["table"]
 
 
+def _is_bulk(table) -> bool:
+    """Whether a result table is the one ``ps.bulk.compare`` returns."""
+    return (table.columns[0] == "comparison" and "condition" not in table.columns
+            and "mean_expression" in table.columns)
+
+
+def _gene_label(row) -> str:
+    """A gene's symbol when the table has one, else its id."""
+    symbol = row.get("symbol")
+    return str(symbol) if isinstance(symbol, str) and symbol else str(row["gene"])
+
+
 def volcano(result: Any, group: str | None = None, *, condition: str | None = None,
             n_labels: int = 10, alpha: float = 0.05, min_log2_fold_change: float = 1.0,
             ax: Any | None = None, show: bool = True, save: str | None = None,
             key: str = "compare_conditions", **kw) -> Any:
-    """Fold change against significance for one cell type's comparison.
+    """Fold change against significance for one comparison.
 
-    ``result`` is the table ``ps.tl.compare_conditions`` returns, or the data
-    it was run on. Genes past both thresholds (``adj_p_value < alpha`` and
+    ``result`` is the table ``ps.tl.compare_conditions`` returns (or the data
+    it was run on), or the table ``ps.bulk.compare`` returns. Genes past both thresholds (``adj_p_value < alpha`` and
     ``|log2 fold change| >= min_log2_fold_change``) are colored, up and
     down, and the most significant are named.
 
     Args:
-        result: The table ``ps.tl.compare_conditions`` returns, or the analysis it was run on.
-        group: The cell type to show (required when the table holds several).
+        result: The table ``ps.tl.compare_conditions`` or ``ps.bulk.compare`` returns, or the analysis
+            ``compare_conditions`` was run on.
+        group: The cell type to show, or for a bulk table the comparison (required when the table holds several).
         condition: The condition to show, when several were compared.
         n_labels: Genes named, the most significant first.
         alpha: Adjusted p-value threshold.
@@ -1935,16 +1969,19 @@ def volcano(result: Any, group: str | None = None, *, condition: str | None = No
         ```
 
     See also:
-        ``ps.tl.compare_conditions``, ``ps.pl.fold_changes``.
+        ``ps.tl.compare_conditions``, ``ps.bulk.compare``, ``ps.pl.ma``, ``ps.pl.fold_changes``.
     """
     plt = _plt()
     t = _THEME
     table = _result_table(result, key)
     gcol = table.columns[0]
+    bulk = _is_bulk(table)
+    if bulk and condition is not None:
+        raise ValueError("volcano: a bulk table has no conditions; pick the comparison with group=")
     if group is None:
         present = table[gcol].unique()
         if len(present) > 1:
-            raise ValueError(f"volcano: the table holds {len(present)} groups; pick one with "
+            raise ValueError(f"volcano: the table holds {len(present)} {'comparisons' if bulk else 'groups'}; pick one with "
                              f"group=, one of {[str(g) for g in present]}")
         group = present[0]
     from polariseq import _checks
@@ -1953,7 +1990,7 @@ def volcano(result: Any, group: str | None = None, *, condition: str | None = No
     sel = table[table[gcol].astype(str) == str(group)]
     if condition is not None:
         sel = sel[sel["condition"].astype(str) == str(condition)]
-    elif sel["condition"].nunique() > 1:
+    elif not bulk and sel["condition"].nunique() > 1:
         raise ValueError(f"pick a condition: {list(sel['condition'].unique())}")
     x = sel["log2_fold_change"].to_numpy(float)
     y = -np.log10(np.clip(sel["adj_p_value"].to_numpy(float), 1e-300, 1.0))
@@ -1973,13 +2010,17 @@ def volcano(result: Any, group: str | None = None, *, condition: str | None = No
         ax.axvline(v, color=_c("spine"), linewidth=0.7, linestyle=(0, (3, 2)))
     ax.axhline(-np.log10(alpha), color=_c("spine"), linewidth=0.7, linestyle=(0, (3, 2)))
     top = sel.assign(_y=y)[up | down].sort_values("_y", ascending=False).head(n_labels)
-    _place_labels(ax, [(float(r["log2_fold_change"]), float(r["_y"]), str(r["gene"]))
-                       for _, r in top.iterrows()], t["tick"] - 0.5, _c("text"))
+    _place_labels(ax, [(float(r["log2_fold_change"]), float(r["_y"]), _gene_label(r))
+                       for _, r in top.iterrows()], t["tick"] - 0.5, _c("text"), inside=bulk)
     ax.tick_params(labelsize=t["tick"], colors=_c("text_sub"))
-    _legend(ax, frameon=False, fontsize=t["legend"], loc="upper left", handletextpad=0.2)
+    # A bulk table often has strong genes on both sides: its legend goes outside.
+    place = {"loc": "upper left", "bbox_to_anchor": (1.02, 1.0)} if bulk else {"loc": "upper left"}
+    _legend(ax, frameon=False, fontsize=t["legend"], handletextpad=0.2, **place)
     _axis_labels(ax, xlabel="log2 fold change", ylabel="-log10 adjusted p")
-    cond = str(sel["condition"].iloc[0]) if len(sel) else ""
-    _heading(ax, kw.pop("title", f"{group}"), kw.pop("subtitle", f"{cond}, {len(sel):,} genes tested"))
+    tested = f"{len(sel):,} genes tested"
+    if not bulk:
+        tested = f"{sel['condition'].iloc[0] if len(sel) else ''}, {tested}"
+    _heading(ax, kw.pop("title", f"{group}"), kw.pop("subtitle", tested))
     _caption(ax, kw.pop("caption", None))
     _save(fig, save)
     if show and own:
@@ -2075,6 +2116,219 @@ def fold_changes(result: Any, genes: list[str] | None = None, *, condition: str 
     cond = str(table["condition"].iloc[0]) if len(table) else ""
     _heading(ax, kw.pop("title", "fold change by cell type"),
              kw.pop("subtitle", f"{cond}; dot: adjusted p < {alpha:g}"))
+    _caption(ax, kw.pop("caption", None))
+    _save(fig, save)
+    if show and own:
+        plt.show()
+    return ax
+
+
+def ma(result: Any, group: str | None = None, *, n_labels: int = 10, alpha: float = 0.05,
+       min_log2_fold_change: float = 1.0, ax: Any | None = None, show: bool = True,
+       save: str | None = None, **kw) -> Any:
+    """Fold change against mean expression for one bulk comparison (MA plot).
+
+    Each gene of a ``ps.bulk.compare`` table is one dot: its average log2
+    counts per million along x and its log2 fold change along y. Genes past both
+    thresholds are colored as in :func:`volcano`, and the most significant
+    are named.
+
+    Args:
+        result: The table ``ps.bulk.compare`` returns.
+        group: The comparison to show (required when the table holds several).
+        n_labels: Genes named, the most significant first.
+        alpha: Adjusted p-value threshold.
+        min_log2_fold_change: Absolute log2 fold change threshold.
+
+    Returns:
+        The Matplotlib axis.
+
+    Examples:
+        ```python
+        res = ps.bulk.compare(data, "~ condition")
+        ps.pl.ma(res)
+        ```
+
+    See also:
+        ``ps.bulk.compare``, ``ps.pl.volcano``.
+    """
+    plt = _plt()
+    t = _THEME
+    table = _result_table(result)
+    if not _is_bulk(table):
+        raise ValueError("ma: pass the table ps.bulk.compare returns")
+    present = table["comparison"].unique()
+    if group is None:
+        if len(present) > 1:
+            raise ValueError(f"ma: the table holds {len(present)} comparisons; pick one with "
+                             f"group=, one of {[str(g) for g in present]}")
+        group = present[0]
+    from polariseq import _checks
+
+    _checks.values_in([group], present, what="ma comparison", column="the table's 'comparison'")
+    sel = table[table["comparison"].astype(str) == str(group)]
+    x = sel["mean_expression"].to_numpy(float)
+    y = sel["log2_fold_change"].to_numpy(float)
+    significant = (sel["adj_p_value"] < alpha).to_numpy()
+    up = significant & (y >= min_log2_fold_change) & (y > 0)
+    down = significant & (y <= -min_log2_fold_change) & (y < 0)
+    rest = ~(up | down)
+    own = ax is None
+    if own:
+        fig, ax = _subplots(plt, figsize=kw.pop("figsize", (4.2, 3.4)), dpi=kw.pop("dpi", t["dpi"]))
+    else:
+        fig = ax.figure
+    _apply_axes_style(ax, frame=True, grid="y")
+    ax.scatter(x[rest], y[rest], s=6, color=_c("bg_soft"), edgecolors="none", rasterized=True)
+    ax.scatter(x[up], y[up], s=9, color=_c("accent_2"), edgecolors="none", label=f"up ({up.sum()})")
+    ax.scatter(x[down], y[down], s=9, color=_c("accent"), edgecolors="none", label=f"down ({down.sum()})")
+    ax.axhline(0.0, color=_c("spine"), linewidth=0.7)
+    if min_log2_fold_change > 0:
+        for v in (-min_log2_fold_change, min_log2_fold_change):
+            ax.axhline(v, color=_c("spine"), linewidth=0.7, linestyle=(0, (3, 2)))
+    reach = 1.08 * max(np.abs(y).max(), min_log2_fold_change) if len(y) else 1.0
+    ax.set_ylim(-reach, reach)
+    top = sel[up | down].sort_values("adj_p_value", kind="stable").head(n_labels)
+    _place_labels(ax, [(float(r["mean_expression"]), float(r["log2_fold_change"]), _gene_label(r))
+                       for _, r in top.iterrows()], t["tick"] - 0.5, _c("text"), inside=True)
+    ax.tick_params(labelsize=t["tick"], colors=_c("text_sub"))
+    _legend(ax, frameon=False, fontsize=t["legend"], loc="upper left", bbox_to_anchor=(1.02, 1.0),
+            handletextpad=0.2)
+    _axis_labels(ax, xlabel="mean expression (log2 CPM)", ylabel="log2 fold change")
+    _heading(ax, kw.pop("title", f"{group}"), kw.pop("subtitle", f"{len(sel):,} genes tested"))
+    _caption(ax, kw.pop("caption", None))
+    _save(fig, save)
+    if show and own:
+        plt.show()
+    return ax
+
+
+def sample_pca(data: Any, color: str | None = None, *, n_top: int = 500, components: tuple = (1, 2),
+               labels: bool | None = None, palette: list | None = None, ax: Any | None = None,
+               show: bool = True, save: str | None = None, **kw) -> Any:
+    """Bulk samples on two principal components, colored by a sample column.
+
+    The components are those of ``ps.bulk.pca``: the ``n_top`` most variable
+    genes on the log-CPM scale, centred. Each axis says which share of the
+    variance of those genes it carries.
+
+    Args:
+        data: A ``ps.bulk.BulkData``.
+        color: A column of the sample sheet: categories get their own colors,
+            numbers a color scale.
+        n_top: Number of most variable genes used.
+        components: The two components to draw, counted from 1.
+        labels: Name each dot; by default when there are at most 24 samples.
+        palette: Colors for the categories.
+
+    Returns:
+        The Matplotlib axis.
+
+    Examples:
+        ```python
+        ps.pl.sample_pca(data, color="condition")
+        ```
+
+    See also:
+        ``ps.bulk.pca``, ``ps.bulk.qc``.
+    """
+    from polariseq import _bulk, _checks
+
+    plt = _plt()
+    t = _THEME
+    _bulk._check_data(data)
+    if color is not None and color not in data.samples.columns:
+        names = [str(c) for c in data.samples.columns]
+        raise _checks.InputError(f"sample_pca: there is no sample column {color!r}."
+                                 f"{_checks.suggest(color, names)} Sample columns: {_checks.listing(names)}")
+    first, second = (int(c) for c in components)
+    scores = _bulk.pca(data, n_top=n_top, n_comps=max(first, second, 2))
+    for c in (first, second):
+        if f"PC{c}" not in scores.columns:
+            raise ValueError(f"sample_pca: component {c} is not there; {data.n_samples} samples and "
+                             f"{data.n_genes} genes give {scores.shape[1]} component(s)")
+    x, y = scores[f"PC{first}"].to_numpy(), scores[f"PC{second}"].to_numpy()
+    share = scores.attrs["explained_variance_ratio"]
+    own = ax is None
+    if own:
+        fig, ax = _subplots(plt, figsize=kw.pop("figsize", (4.2, 3.4)), dpi=kw.pop("dpi", t["dpi"]))
+    else:
+        fig = ax.figure
+    _apply_axes_style(ax, frame=True, grid="y")
+    size = kw.pop("size", 34)
+    values = None if color is None else data.samples[color]
+    numeric = values is not None and values.dtype.kind in "iuf"
+    if values is None:
+        ax.scatter(x, y, s=size, color=_c("accent"), edgecolors="none")
+    elif numeric:
+        dots = ax.scatter(x, y, s=size, c=values.to_numpy(float), cmap=_role_cmap("seq"), edgecolors="none")
+        bar = fig.colorbar(dots, ax=ax, fraction=0.046, pad=0.03)
+        bar.ax.tick_params(labelsize=t["tick"], colors=_c("text_sub"))
+        bar.outline.set_visible(False)
+        bar.ax.set_title(color, fontsize=t["legend"], color=_c("text"), loc="left")
+    else:
+        colors, cats, cat_to_color = _categorical_colors(values, palette)
+        ax.scatter(x, y, s=size, c=colors, edgecolors="none")
+        _legend_out(ax, cat_to_color, cats, legend_title=color)
+    ax.margins(0.12)
+    if labels or (labels is None and data.n_samples <= 24):
+        _place_labels(ax, [(float(a), float(b), str(name)) for a, b, name in zip(x, y, scores.index, strict=True)],
+                      t["tick"] - 1, _c("text_sub"), inside=True, dots=list(zip(x, y, strict=True)))
+    ax.tick_params(labelsize=t["tick"], colors=_c("text_sub"))
+    _axis_labels(ax, xlabel=f"PC{first} ({share[first - 1]:.0%})", ylabel=f"PC{second} ({share[second - 1]:.0%})")
+    _heading(ax, kw.pop("title", "Samples"),
+             kw.pop("subtitle", f"{len(scores.attrs['genes']):,} most variable genes"))
+    _caption(ax, kw.pop("caption", None))
+    _save(fig, save)
+    if show and own:
+        plt.show()
+    return ax
+
+
+def mean_variance(result: Any, *, ax: Any | None = None, show: bool = True, save: str | None = None,
+                  **kw) -> Any:
+    """The mean-variance trend voom fitted in a ``ps.bulk.compare`` run.
+
+    Each dot is one tested gene: its average log2 count, and the square root
+    of its residual standard deviation. The line is the trend whose values
+    become the weights. A curve that falls smoothly is what to expect; a
+    hump or a rise at the low end says the filter let too many low counts
+    through.
+
+    Args:
+        result: The table ``ps.bulk.compare`` returned with ``method="voom"``.
+
+    Returns:
+        The Matplotlib axis.
+
+    Examples:
+        ```python
+        res = ps.bulk.compare(data, "~ condition")
+        ps.pl.mean_variance(res)
+        ```
+
+    See also:
+        ``ps.bulk.compare``.
+    """
+    plt = _plt()
+    t = _THEME
+    trend = getattr(result, "attrs", {}).get("trend")
+    if trend is None:
+        raise ValueError("mean_variance: this table has no voom trend; pass the table ps.bulk.compare returned "
+                         "with method='voom'")
+    x, y = np.asarray(trend["x"], float), np.asarray(trend["y"], float)
+    order = np.argsort(x, kind="stable")
+    own = ax is None
+    if own:
+        fig, ax = _subplots(plt, figsize=kw.pop("figsize", (4.2, 3.0)), dpi=kw.pop("dpi", t["dpi"]))
+    else:
+        fig = ax.figure
+    _apply_axes_style(ax, frame=True, grid="y")
+    ax.scatter(x, y, s=5, color=_c("accent"), alpha=0.35, edgecolors="none", rasterized=True)
+    ax.plot(x[order], np.asarray(trend["fit"], float)[order], color=_c("accent_2"), linewidth=1.6)
+    ax.tick_params(labelsize=t["tick"], colors=_c("text_sub"))
+    _axis_labels(ax, xlabel="average log2 count", ylabel="sqrt(standard deviation)")
+    _heading(ax, kw.pop("title", "Mean-variance trend"), kw.pop("subtitle", f"voom, {len(x):,} genes"))
     _caption(ax, kw.pop("caption", None))
     _save(fig, save)
     if show and own:

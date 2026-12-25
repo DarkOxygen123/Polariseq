@@ -21,6 +21,7 @@ in [Getting started](../QUICKSTART.md).
 - [Find the marker genes of each cluster](markers.md)
 - [Name the cell types](cell-types.md)
 - [Compare conditions with donors as replicates](compare-conditions.md)
+- [Analyze bulk RNA-seq from count tables](bulk-rna-seq.md)
 - [Try other settings and compare the results](compare-settings.md)
 
 **Results**

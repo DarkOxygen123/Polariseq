@@ -315,7 +315,7 @@ fn ln_beta(a: f64, b: f64) -> f64 {
 /// cancellation. Below the mean, `x < (a + 1)/(a + b + 2)`, the continued
 /// fraction converges quickly; above it, `I_x(a, b) = 1 − I_y(b, a)` (DLMF
 /// 8.17.4).
-fn inc_beta(a: f64, b: f64, x: f64, y: f64) -> f64 {
+pub(crate) fn inc_beta(a: f64, b: f64, x: f64, y: f64) -> f64 {
     if x <= 0.0 {
         return 0.0;
     }
@@ -408,7 +408,7 @@ fn rank_average(v: &[f64]) -> Vec<f64> {
 }
 
 /// Benjamini-Hochberg adjusted p-values, as R's `p.adjust(p, "BH")`.
-fn p_adjust_bh(p: &[f64]) -> Vec<f64> {
+pub(crate) fn p_adjust_bh(p: &[f64]) -> Vec<f64> {
     let n = p.len();
     let mut order: Vec<usize> = (0..n).collect();
     // Decreasing p, stable, as R's order(p, decreasing = TRUE).
@@ -467,12 +467,29 @@ fn filter_by_expr(
     opts: &PseudobulkOptions,
 ) -> Vec<bool> {
     let lib: Vec<f64> = (0..n).map(|i| y[i * g..(i + 1) * g].iter().sum()).collect();
-    let cutoff = opts.min_count / median(&lib) * 1e6;
+    filter_genes(y, n, g, &lib, smallest_group(group), opts)
+}
+
+/// Samples in the smallest group.
+pub(crate) fn smallest_group(group: &[u32]) -> f64 {
     let mut sizes: BTreeMap<u32, usize> = BTreeMap::new();
     for &c in group {
         *sizes.entry(c).or_default() += 1;
     }
-    let smallest = sizes.values().copied().min().unwrap_or(0) as f64;
+    sizes.values().copied().min().unwrap_or(0) as f64
+}
+
+/// [`filter_by_expr`] with the library sizes and the smallest group size
+/// given, as the bulk filter needs ([`crate::bulk`]).
+pub(crate) fn filter_genes(
+    y: &[f64],
+    n: usize,
+    g: usize,
+    lib: &[f64],
+    smallest: f64,
+    opts: &PseudobulkOptions,
+) -> Vec<bool> {
+    let cutoff = opts.min_count / median(lib) * 1e6;
     let k = if smallest > opts.large_n {
         opts.large_n + (smallest - opts.large_n) * opts.min_prop
     } else {
@@ -539,6 +556,21 @@ fn tmm_pair(obs: &[f64], refc: &[f64], n_o: f64, n_r: f64) -> f64 {
 /// count proportions is closest to the mean of those quartiles; the factors
 /// scaled to a geometric mean of 1.
 fn tmm_factors(y: &[f64], n: usize, g: usize, lib: &[f64]) -> Vec<f64> {
+    tmm_scaled(y, n, g, lib, false)
+}
+
+/// TMM factors of any count table. It differs from [`tmm_factors`] only when
+/// the median of the samples' upper quartiles is zero (most genes zero in most
+/// samples), which the expression filter rules out: the reference is then the
+/// sample with the largest sum of square-root counts, the reference edgeR's
+/// help page gives for its TMMwsp method. That edgeR 4.10.5 also uses it for
+/// TMM, and from which point, was measured from its output:
+/// `reproduce/benchmarks/relicence/tmm_reference_search.R`.
+pub(crate) fn tmm_factors_any(y: &[f64], n: usize, g: usize, lib: &[f64]) -> Vec<f64> {
+    tmm_scaled(y, n, g, lib, true)
+}
+
+fn tmm_scaled(y: &[f64], n: usize, g: usize, lib: &[f64], zero_quartiles: bool) -> Vec<f64> {
     let used: Vec<usize> = (0..g)
         .filter(|&j| (0..n).any(|i| y[i * g + j] > 0.0))
         .collect();
@@ -558,11 +590,37 @@ fn tmm_factors(y: &[f64], n: usize, g: usize, lib: &[f64]) -> Vec<f64> {
             reference = i;
         }
     }
+    if zero_quartiles && median(&upper) == 0.0 {
+        let root_sum: Vec<f64> = rows
+            .iter()
+            .map(|r| r.iter().map(|c| c.sqrt()).sum())
+            .collect();
+        reference = 0;
+        for i in 1..n {
+            if root_sum[i] > root_sum[reference] {
+                reference = i;
+            }
+        }
+    }
     let f: Vec<f64> = (0..n)
         .map(|i| tmm_pair(&rows[i], &rows[reference], lib[i], lib[reference]))
         .collect();
     let geo = (f.iter().map(|x| x.ln()).sum::<f64>() / n as f64).exp();
     f.iter().map(|x| x / geo).collect()
+}
+
+/// log2 counts per million, `n × h`: the prior count scaled to each library
+/// size and twice it added to the library (edgeR's documented
+/// `cpm(log = TRUE)`).
+pub(crate) fn log2_cpm(y: &[f64], n: usize, h: usize, lib: &[f64], prior_count: f64) -> Vec<f64> {
+    let mean_lib = lib.iter().sum::<f64>() / n as f64;
+    (0..n)
+        .flat_map(|i| {
+            let pc = prior_count * lib[i] / mean_lib;
+            let denom = lib[i] + 2.0 * pc;
+            (0..h).map(move |j| ((y[i * h + j] + pc) / denom * 1e6).log2())
+        })
+        .collect()
 }
 
 // ── limma ─────────────────────────────────────────────────────────────────
@@ -795,6 +853,8 @@ pub(crate) fn linear_fit(columns: &[Vec<f64>], values: &[f64], h: usize) -> Opti
 pub(crate) struct Moderation {
     /// Posterior variance, per feature.
     pub s2_post: Vec<f64>,
+    /// Prior variance, per feature.
+    pub s2_prior: Vec<f64>,
     /// The prior's degrees of freedom.
     pub df_prior: f64,
     /// Degrees of freedom of the moderated t: `d + d0`, at most the pooled
@@ -820,10 +880,11 @@ pub(crate) fn moderate(fit: &LinearFit, covariate: Option<&[f64]>) -> Moderation
             .map(|(&v, &pr)| (df * v + df_prior * pr) / (df + df_prior))
             .collect()
     } else {
-        s2_prior
+        s2_prior.clone()
     };
     Moderation {
         s2_post,
+        s2_prior,
         df_prior,
         df_total: (df + df_prior).min(df * h as f64),
     }
@@ -953,17 +1014,7 @@ pub fn limma_trend(
         .collect();
     let nf = tmm_factors(&yk, n, h, &lib);
     let eff: Vec<f64> = lib.iter().zip(&nf).map(|(l, f)| l * f).collect();
-    let mean_eff = eff.iter().sum::<f64>() / n as f64;
-    // log2 CPM, the prior count scaled to the library size and twice it added
-    // to the library (edgeR's documented `cpm(log = TRUE)`).
-    let logcpm: Vec<f64> = (0..n)
-        .flat_map(|i| {
-            let pc = opts.prior_count * eff[i] / mean_eff;
-            let denom = eff[i] + 2.0 * pc;
-            let yk = &yk;
-            (0..h).map(move |j| ((yk[i * h + j] + pc) / denom * 1e6).log2())
-        })
-        .collect();
+    let logcpm = log2_cpm(&yk, n, h, &eff, opts.prior_count);
 
     let design = design(condition, reference, replicate, covariates)?;
     let fit =

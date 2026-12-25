@@ -54,6 +54,13 @@ NAMESPACES = [
     ("get", "ps.get", "Tables taken out of an analysis.", "_Get", "ps.get.", [
         ("Tables", ["markers", "pseudobulk"]),
     ]),
+    ("bulk", "ps.bulk", "Bulk RNA-seq from count tables. The readers return a `BulkData` (counts, "
+     "sample sheet, genes). It takes raw counts, not normalised values.", "_bulk", "ps.bulk.", [
+         ("Reading", ["BulkData", "from_frame", "read_counts", "read_featurecounts",
+                      "read_salmon", "read_kallisto"]),
+         ("Looking at the samples", ["qc", "log_cpm", "pca"]),
+         ("Comparisons", ["compare"]),
+     ]),
     ("pl", "ps.pl", "Plots, with the `plot` extra. Every function takes `show=` and `save=` (a "
      "file path); most take `ax=` to draw into an existing Matplotlib axis.", "plotting",
      "ps.pl.", [
@@ -61,6 +68,7 @@ NAMESPACES = [
          ("Genes and groups", ["dotplot", "heatmap", "violin", "rank_genes_groups", "stacked_bar",
                                "cluster_sizes"]),
          ("Conditions", ["volcano", "fold_changes"]),
+         ("Bulk RNA-seq", ["ma", "sample_pca", "mean_variance"]),
          ("Quality control", ["qc_distributions", "scatter_qc", "highly_variable_genes",
                               "pca_variance_ratio", "scrublet_score_distribution"]),
          ("A whole run", ["overview", "overview_data"]),
@@ -118,6 +126,8 @@ def _check(pkg) -> None:
         expected: list[str] = []
         if owner in ("_Preprocessing", "_Tools", "_Get"):
             expected = _public_functions(pkg.members[owner])
+        elif owner == "_bulk":
+            expected = _public_functions(pkg.members["_bulk"])
         elif owner == "plotting":
             expected = _public_functions(pkg.members["plotting"])
         elif owner == "data":
@@ -176,6 +186,7 @@ saving and export |
 selection, PCA, integration, the neighbor graph |
 | [`ps.tl`](tl/index.md) | clustering, UMAP, markers, cell types, trajectories, comparisons |
 | [`ps.get`](get/index.md) | tables taken out of an analysis |
+| [`ps.bulk`](bulk/index.md) | bulk RNA-seq from count tables |
 | [`ps.pl`](pl/index.md) | plots |
 | [Results and helpers](helpers/index.md) | `Project`, `Budget`, `Plan`, `AnalysisComparison`, \
 the marker database |

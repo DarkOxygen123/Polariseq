@@ -56,6 +56,7 @@ nav:
       - Choose variable genes from raw counts: how-to/variable-genes.md
       - Correct for batches: how-to/batches.md
       - Compare conditions: how-to/compare-conditions.md
+      - Bulk RNA-seq from count tables: how-to/bulk-rna-seq.md
       - Find marker genes: how-to/markers.md
       - Name the cell types: how-to/cell-types.md
       - Try other settings: how-to/compare-settings.md
@@ -80,6 +81,7 @@ nav:
       - ps.pp: api/pp/index.md
       - ps.tl: api/tl/index.md
       - ps.get: api/get/index.md
+      - ps.bulk: api/bulk/index.md
       - ps.pl: api/pl/index.md
       - Results and helpers: api/helpers/index.md
   - Background:
