@@ -297,64 +297,155 @@ pub struct GeneStats {
     pub n_obs: usize,
 }
 
-/// Per-gene mean and variance in one parallel pass over row blocks, with
-/// partials folded in block order (deterministic for any thread count —
-/// the previous per-row fold/reduce was only exact for integer data).
-/// With `expm1 = true` the statistics are computed on `expm1(x)` — what
-/// scanpy's Seurat-flavour HVG does to undo `log1p` before measuring
-/// dispersion.
+/// Per-gene mean and sample variance (`ddof = 1`) over all cells, zeros
+/// included.
+///
+/// With `expm1 = true` the statistics are taken on `expm1(x)`, which is how
+/// scanpy's Seurat-flavour HVG undoes `log1p` before measuring dispersion.
+/// The answer does not depend on the thread count, and it stays accurate for
+/// genes whose spread is tiny next to their mean; see
+/// [`gene_mean_var_blocks`] for how.
 #[must_use]
 pub fn gene_mean_var(m: &CsrMatrix, expm1: bool) -> GeneStats {
     gene_mean_var_blocks(m, expm1)
 }
 
-/// [`gene_mean_var`] over any [`RowBlocks`] source. See
-/// [`qc_metrics_blocks`] for the determinism contract.
+/// When a block's `Σx² − (Σx)²/n` is below this fraction of `Σx²`, the gene is
+/// recomputed about the block mean.
+///
+/// The subtraction loses about `log10(Σx² / result)` digits, so above 2⁻²⁰
+/// (about 1e-6) at least nine of f64's sixteen survive. Below it the fast
+/// form is not trusted: on 2 M cells with mean 10⁴ and sd 0.1 it was 10 % off.
+const CANCELLATION_GUARD: f64 = 1.0 / 1_048_576.0;
+
+/// Row count, per-gene sum, and per-gene squared deviations from the mean,
+/// for one block or for the blocks merged so far.
+///
+/// It carries the sum, not a running mean, so the final `sum / n` is the
+/// same bits as a plain sum (exact on integer counts). `m2` is already
+/// centred, so merging it never subtracts two large numbers.
+struct SumM2 {
+    n: f64,
+    sum: Vec<f64>,
+    m2: Vec<f64>,
+}
+
+/// Merges block `b` into `a` with the pairwise update of Chan, Golub &
+/// LeVeque (1979).
+///
+/// Adding two blocks' `m2` alone would ignore that their means differ;
+/// `δ² · n_a n_b / n`, with `δ = mean_b − mean_a`, adds that between-block
+/// spread back.
+fn merge_sum_m2(a: &mut SumM2, b: SumM2) {
+    if b.n == 0.0 {
+        return;
+    }
+    if a.n == 0.0 {
+        *a = b;
+        return;
+    }
+    let n = a.n + b.n;
+    let cross = a.n * b.n / n;
+    for ((sa, m2a), (&sb, &m2b)) in a
+        .sum
+        .iter_mut()
+        .zip(a.m2.iter_mut())
+        .zip(b.sum.iter().zip(&b.m2))
+    {
+        let delta = sb / b.n - *sa / a.n;
+        *m2a += m2b + delta * delta * cross;
+        *sa += sb;
+    }
+    a.n = n;
+}
+
+/// [`gene_mean_var`] over any [`RowBlocks`] source, such as a matrix on disk.
+///
+/// Blocks are merged in row order whatever order they finish in, so the
+/// result is the same for any thread count (the contract is in
+/// [`qc_metrics_blocks`]). Each block uses the fast `Σx² − (Σx)²/n` and
+/// falls back to a centred pass only for the genes where that would cancel
+/// (where it is below 2⁻²⁰ of `Σx²`), so it runs as fast as the plain form;
+/// scanpy ≥ 1.12 is likewise cancellation-safe (Welford in `mean_var_csr`).
+///
+/// Memory: until the merge, each block keeps two `f64` vectors of length
+/// `n_cols`, the same as the plain form.
 #[must_use]
 pub fn gene_mean_var_blocks(src: &dyn RowBlocks, expm1: bool) -> GeneStats {
     let (nrows, ncols) = (src.n_rows(), src.n_cols());
     let chunk = chunk_rows(nrows);
-    let fold: BlockFold<(Vec<f64>, Vec<f64>)> = BlockFold::new(|(s1, q1), (s2, q2)| {
-        for (a, b) in s1.iter_mut().zip(&s2) {
-            *a += b;
-        }
-        for (a, b) in q1.iter_mut().zip(&q2) {
-            *a += b;
-        }
-    });
+    let fold: BlockFold<SumM2> = BlockFold::new(merge_sum_m2);
 
     src.for_each_block(chunk, &|off, blk| {
-        let mut s = vec![0.0_f64; ncols];
-        let mut q = vec![0.0_f64; ncols];
-        for i in 0..blk.n_rows {
-            let (a, b) = (blk.indptr[i] as usize, blk.indptr[i + 1] as usize);
-            for (&c, &v) in blk.indices[a..b].iter().zip(&blk.data[a..b]) {
-                let x = if expm1 {
-                    f64::from(v).exp_m1()
-                } else {
-                    f64::from(v)
-                };
-                s[c as usize] += x;
-                q[c as usize] += x * x;
+        let n_b = blk.n_rows as f64;
+        let nnz = blk.data.len();
+        let cols = &blk.indices[..nnz];
+        let value = |v: f32| {
+            if expm1 {
+                f64::from(v).exp_m1()
+            } else {
+                f64::from(v)
+            }
+        };
+
+        // The fast form: one pass, two running sums per gene. Always running
+        // the centred two-pass form instead was 2.3x slower on raw counts.
+        let mut sum = vec![0.0_f64; ncols];
+        let mut sq = vec![0.0_f64; ncols];
+        for (&c, &v) in cols.iter().zip(blk.data) {
+            let x = value(v);
+            sum[c as usize] += x;
+            sq[c as usize] += x * x;
+        }
+        let mut m2: Vec<f64> = sum
+            .iter()
+            .zip(&sq)
+            .map(|(&s, &q)| (q - s * s / n_b).max(0.0))
+            .collect();
+
+        // Genes where the subtraction above cancelled get a second pass over
+        // this block only, measuring each value against the block mean. The
+        // sparse loop never visits implicit zeros, so each one adds `mean²`
+        // at the end.
+        let needs_exact: Vec<bool> = m2
+            .iter()
+            .zip(&sq)
+            .map(|(&m, &q)| q > 0.0 && m < q * CANCELLATION_GUARD)
+            .collect();
+        if needs_exact.contains(&true) {
+            let mut exact = vec![0.0_f64; ncols];
+            let mut stored = vec![0_u32; ncols];
+            for (&c, &v) in cols.iter().zip(blk.data) {
+                let c = c as usize;
+                if needs_exact[c] {
+                    let d = value(v) - sum[c] / n_b;
+                    exact[c] += d * d;
+                    stored[c] += 1;
+                }
+            }
+            for c in (0..ncols).filter(|&c| needs_exact[c]) {
+                let mean = sum[c] / n_b;
+                let zeros = n_b - f64::from(stored[c]);
+                m2[c] = exact[c] + zeros * mean * mean;
             }
         }
-        fold.store(off, (s, q));
+        fold.store(off, SumM2 { n: n_b, sum, m2 });
     });
 
-    let (sums, sq_sums) = fold.finish((vec![0.0_f64; ncols], vec![0.0_f64; ncols]));
+    let acc = fold.finish(SumM2 {
+        n: 0.0,
+        sum: vec![0.0_f64; ncols],
+        m2: vec![0.0_f64; ncols],
+    });
+    let variances: Vec<f64> = if nrows < 2 {
+        vec![0.0; ncols]
+    } else {
+        let denom = nrows as f64 - 1.0;
+        acc.m2.iter().map(|&q| q / denom).collect()
+    };
+    // Left unguarded on purpose: with no rows this is 0/0 = NaN, as before.
     let n = nrows as f64;
-    let means: Vec<f64> = sums.iter().map(|&s| s / n).collect();
-    let variances: Vec<f64> = sq_sums
-        .iter()
-        .zip(&means)
-        .map(|(&q, &mean)| {
-            if nrows < 2 {
-                0.0
-            } else {
-                ((q / n - mean * mean) * n / (n - 1.0)).max(0.0)
-            }
-        })
-        .collect();
+    let means: Vec<f64> = acc.sum.iter().map(|&s| s / n).collect();
     GeneStats {
         means,
         variances,
@@ -1388,14 +1479,19 @@ mod tests {
             assert_eq!(x.to_bits(), y.to_bits(), "gene_total");
         }
 
-        // expm1 = false on integer counts: exact in any order.
+        // expm1 = false on integer counts: means are exact sums in any order.
+        // Variances moved to the centred form (2026-12), so they agree with
+        // the old E[x²] − E[x]² to rounding, not to the bit.
         let new_stats = super::gene_mean_var(&m, false);
         let old_stats = legacy::gene_mean_var(&m, false);
         for (x, y) in new_stats.means.iter().zip(&old_stats.means) {
             assert_eq!(x.to_bits(), y.to_bits(), "means");
         }
         for (x, y) in new_stats.variances.iter().zip(&old_stats.variances) {
-            assert_eq!(x.to_bits(), y.to_bits(), "variances");
+            assert!(
+                (x - y).abs() <= 1e-12 * y.abs().max(1.0),
+                "variances {x} vs {y}"
+            );
         }
     }
 
@@ -1582,6 +1678,35 @@ mod tests {
                     stats.variances[j]
                 );
             }
+        }
+    }
+
+    /// A gene expressed in every cell with a small spread around a large
+    /// mean is where `E[x²] − E[x]²` cancels: 80 000 cells at 10 000 ± ~0.06
+    /// lost about a tenth of the variance that way. The centred, Chan-merged
+    /// form must match an exact two-pass variance to 1e-9 relative.
+    #[test]
+    fn gene_mean_var_is_stable_for_low_dispersion_genes() {
+        let nrows = 80_000_usize;
+        let mut dense = vec![0.0_f32; nrows * 2];
+        for i in 0..nrows {
+            // f32 spacing at 1e4 is ~0.001, so these offsets are exact.
+            dense[i * 2] = 10_000.0 + ((i % 7) as f32 - 3.0) * 0.03125;
+            dense[i * 2 + 1] = if i % 3 == 0 { 2.0 } else { 0.0 };
+        }
+        let m = CsrMatrix::from_dense_row_major(&dense, nrows, 2);
+        let stats = gene_mean_var(&m, false);
+        for j in 0..2 {
+            let col: Vec<f64> = (0..nrows).map(|i| f64::from(dense[i * 2 + j])).collect();
+            let n = nrows as f64;
+            let mean = col.iter().sum::<f64>() / n;
+            let var = col.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / (n - 1.0);
+            assert!(((stats.means[j] - mean) / mean).abs() < 1e-12);
+            assert!(
+                ((stats.variances[j] - var) / var).abs() < 1e-9,
+                "gene {j}: {} vs exact {var}",
+                stats.variances[j]
+            );
         }
     }
 
