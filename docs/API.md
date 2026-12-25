@@ -968,12 +968,14 @@ Writes `uns['rank_genes_groups']` (for each group, the top genes with their scor
 ### `ps.tl.score_genes`
 
 ```python
-ps.tl.score_genes(adata: AnnData, gene_list: list[str], score_name: str | None = None, *, seed: int = 42) -> None
+ps.tl.score_genes(adata: AnnData, gene_list: list[str], score_name: str | None = None, *, ctrl_size: int = 50, n_bins: int = 25, ctrl_as_ref: bool = True, seed: int = 0) -> None
 ```
 
 Score each cell for a gene set.
 
-A cell's score is its mean expression of the genes in `gene_list` minus its mean expression of control genes: `max(50, 5 × the set's size)` genes drawn at random from all the other genes. Seurat's module score (Tirosh et al. 2016) works the same way but draws its control genes from genes of similar mean expression. Genes of the set that are not in the data are left out, with a warning. Runs in memory only.
+A cell's score is its mean expression of the genes in `gene_list` minus its mean expression of control genes of similar average expression, as in Seurat's module score (Tirosh et al. 2016). All genes are ranked by their mean over cells and cut into `n_bins` bins of equal size. For each bin that holds a gene of the set, `ctrl_size` genes of that bin are drawn at random as controls. With the same arguments the scores equal those of `scanpy.tl.score_genes`, which uses the same bins and the same random draws.
+
+Genes of the set that are not in the data are left out, with a warning. Runs in memory only.
 
 Writes the scores to `obs[score_name]`.
 
@@ -982,7 +984,10 @@ Writes the scores to `obs[score_name]`.
 | `adata` | AnnData | required | The analysis, log-normalized, in memory. |
 | `gene_list` | list[str] | required | The genes of the set. |
 | `score_name` | str \| None | `None` | The `obs` column of the scores (default: `score_` and the first gene's name). |
-| `seed` | int | `42` | Random seed of the control genes. |
+| `ctrl_size` | int | `50` | Control genes drawn from each bin that holds a gene of the set. |
+| `n_bins` | int | `25` | Expression bins the genes are cut into. |
+| `ctrl_as_ref` | bool | `True` | Whether genes of the set can be drawn and then dropped from the controls (Scanpy's default). With `False` they are left out before the draw, so each bin gives a full `ctrl_size` controls. |
+| `seed` | int | `0` | Random seed of the control genes. |
 
 ### `ps.tl.subcluster`
 

@@ -154,8 +154,9 @@ Python: [`ps.tl.rank_genes_groups`](api/tl/rank_genes_groups.md) · Rust: <a hre
 *After Seurat's module score (Tirosh et al. 2016).*
 
 Scores each cell for a gene set: its average expression of those genes, minus its average over control
-genes drawn at random from all the other genes. Seurat's module score draws its control genes from
-genes of similar average expression instead.
+genes of similar expression. Genes are ranked by their mean over cells and cut into 25 equal bins.
+For each bin that holds a gene of the set, 50 genes of that bin are drawn as controls. The bins and
+the random draws are Scanpy's, so with the same seed the scores equal `scanpy.tl.score_genes`.
 
 Python: [`ps.tl.score_genes`](api/tl/score_genes.md)
 
