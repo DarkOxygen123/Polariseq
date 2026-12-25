@@ -171,7 +171,7 @@ class _Encoder:
         self.w.attr_bool(path, "ordered", bool(cat.ordered))
         n = len(cat.categories)
         dtype = np.int8 if n < 2**7 else np.int16 if n < 2**15 else np.int32
-        self.w.array(f"{path}/codes", np.asarray(cat.codes).astype(dtype))
+        self.array(f"{path}/codes", np.asarray(cat.codes).astype(dtype))
         self.array(f"{path}/categories", np.asarray(cat.categories, dtype=object
                                                     if cat.categories.dtype == object else None))
 
@@ -182,7 +182,7 @@ class _Encoder:
             self.categorical(path, values)
             return
         a = np.asarray(values)
-        if a.dtype == object and any(v is None or v is pd.NA for v in a):
+        if a.dtype == object and pd.isna(a).any():  # None, NaN (pandas 3 text) or pd.NA
             # text with gaps: as anndata stores it, a category with missing values
             self.categorical(path, pd.Categorical(a))
             return

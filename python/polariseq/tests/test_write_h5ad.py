@@ -7,6 +7,8 @@ annotation, embedding, graph and result, and a pointer to the source files.
 
 from __future__ import annotations
 
+import warnings
+
 import numpy as np
 import polariseq as ps
 import pytest
@@ -152,3 +154,27 @@ def test_a_named_analysis_and_a_loaded_one_write_too(proj, tmp_path) -> None:
         r = ad.read_h5ad(obj.write_h5ad(tmp_path / name))
         np.testing.assert_array_equal(r.X.toarray(), current_x(obj))
     assert ad.read_h5ad(tmp_path / "b.h5ad").uns["polariseq"]["analysis"] == "again"
+
+
+def test_anndata_reads_the_file_without_a_warning(tmp_path) -> None:
+    a = ps.read_h5ad(FIXTURE, mode="memory")
+    a.obs["donor"] = pd.Categorical(np.arange(a.n_obs) % 3)
+    path = a.write_h5ad(tmp_path / "out.h5ad")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", ad.OldFormatWarning)
+        b = ad.read_h5ad(path)
+    assert list(b.obs["donor"]) == list(a.obs["donor"])
+
+
+@pytest.mark.parametrize("missing", [None, np.nan, pd.NA])
+def test_missing_text_stays_missing(tmp_path, missing) -> None:
+    a = ps.read_h5ad(FIXTURE, mode="memory")
+    gap = np.arange(a.n_obs) % 2 == 1
+    text = np.full(a.n_obs, "x", dtype=object)
+    text[gap] = missing
+    a.obs["array"] = text
+    a.obs["series"] = pd.Series(text, index=a.obs_names)
+    b = ad.read_h5ad(a.write_h5ad(tmp_path / "out.h5ad"))
+    for k in ("array", "series"):
+        np.testing.assert_array_equal(b.obs[k].isna(), gap)
+        assert set(b.obs[k].dropna()) == {"x"}

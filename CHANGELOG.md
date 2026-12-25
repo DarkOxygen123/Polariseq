@@ -95,6 +95,16 @@
   `set_budget(threads=...)` after the pool has started, the one case where a setting is not
   honoured.
 
+- **Comparisons take an `anndata.AnnData`.** `ps.tl.compare_conditions` and `ps.get.pseudobulk` stopped
+  with an error on an object made by anndata or Scanpy. They now read its matrix, sparse or dense, and
+  give the same numbers as for the same data in `ps.AnnData`.
+
+- **Exported files open without warnings.** Files from `write_h5ad` made anndata print
+  `OldFormatWarning` for every categorical column. The codes now carry the encoding anndata expects.
+
+- **Missing text stays missing in exported files.** With pandas 3, `write_h5ad` wrote a missing value in a
+  text column as the word `nan`. It is now missing when the file is read back.
+
 ## 0.2.2 (2026-10-18)
 
 - **Cell type annotation, rewritten.** `ps.tl.auto_annotate` scores every cell for every cell type
