@@ -111,6 +111,7 @@ __all__ = [
     "Project",
     "ProjectNotSet",
     "DiskMatrix",
+    "bulk",
     "pp",
     "tl",
     "get",
@@ -4267,6 +4268,9 @@ pp = _Preprocessing()
 tl = _Tools()
 get = _Get()
 
+# Bulk RNA-seq: readers, sample QC and comparisons, as ``ps.bulk``.
+from polariseq import _bulk as bulk  # noqa: E402
+
 # Plotting namespace
 from polariseq import plotting  # noqa: E402,F401  (late: plotting imports back)
 from polariseq import plotting as _plotting_module  # noqa: E402
@@ -4306,6 +4310,9 @@ class _Plotting:
     rank_genes_groups = staticmethod(_plotting_module.rank_genes_groups)
     scrublet_score_distribution = staticmethod(_plotting_module.scrublet_score_distribution)
     volcano = staticmethod(_plotting_module.volcano)
+    ma = staticmethod(_plotting_module.ma)
+    sample_pca = staticmethod(_plotting_module.sample_pca)
+    mean_variance = staticmethod(_plotting_module.mean_variance)
     fold_changes = staticmethod(_plotting_module.fold_changes)
     # theme control
     set_theme = staticmethod(_plotting_module.set_theme)

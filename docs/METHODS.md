@@ -8,7 +8,7 @@ this implementation computes it. Code adapted from other projects is credited, w
 [PCA](#randomized-pca) · [Harmony](#harmony) · [NN-Descent](#nn-descent) · [Leiden](#leiden) ·
 [Paris](#paris-hierarchy) · [UMAP](#umap) · [UMAP initialization](#multilevel-spectral-umap-initialization) ·
 [Scrublet](#scrublet) · [Marker genes](#marker-genes) · [Gene scores](#gene-scores) ·
-[Cell types](#cell-type-annotation) · [Pseudobulk](#pseudobulk-testing) · [PAGA](#cluster-graph) ·
+[Cell types](#cell-type-annotation) · [Pseudobulk](#pseudobulk-testing) · [Bulk RNA-seq](#bulk-rna-seq-testing) · [PAGA](#cluster-graph) ·
 [Pseudotime](#pseudotime) · [Comparing analyses](#comparing-analyses) · [References](#references)
 
 ## Optimizations
@@ -294,6 +294,40 @@ p-values match limma's within 1e-11 on generated datasets.
 
 Python: [`ps.tl.compare_conditions`](api/tl/compare_conditions.md), [`ps.get.pseudobulk`](api/get/pseudobulk.md) · Rust: <a href="../rust/api/polariseq_core/pseudobulk/"><code>polariseq_core::pseudobulk</code></a>
 
+### Bulk RNA-seq testing
+
+*Based on edgeR, limma-voom and limma-trend (Robinson, McCarthy and Smyth 2010; Ritchie et al. 2015): the
+expression filter of Chen, Lun and Smyth (2016), TMM normalization (Robinson and Oshlack 2010), voom (Law
+et al. 2014) and moderated t-tests (Smyth 2004; Phipson et al. 2016). Transcript estimates are added up to
+genes after Soneson, Love and Robinson (2015).*
+
+For count tables of bulk samples. Genes with too few counts for the design are removed, as edgeR's
+`filterByExpr` does; library sizes are summed again over the genes kept and scaled by TMM. With
+`method="voom"` a first fit gives each gene's residual spread, a lowess curve of that spread against the
+mean log count gives every count a precision weight, and the weighted linear model is fitted. With
+`method="trend"` the model is fitted to log-CPM values and the prior variance follows the mean expression.
+Both end with limma's moderated t-test and Benjamini-Hochberg adjustment within each comparison. The
+span of voom's curve is chosen from the number of genes tested by the rule limma documents for
+`chooseLowessSpan`, which is the default of `voom` in limma 3.68; `span=0.5` gives the fixed span.
+
+On generated data the results were compared with edgeR 4.10.5 and limma 3.68.5. For a paired design
+(12 samples, 6,692 genes tested) voom kept the same genes, log2 fold changes and t statistics agreed within
+2×10⁻¹³, and p-values within 10⁻¹² relative. Smaller tests compare both methods, the TMM factors and the
+log-CPM values.
+
+A contrast that is a combination of coefficients is fitted exactly, as a coefficient of a re-written
+design. limma's `contrasts.fit` uses an approximation when there are weights and the design is not orthogonal, so
+its voom numbers for such a contrast can differ: by up to 40% in t on the small generated datasets of our
+tests. To compare the two, write the design so that the comparison is a coefficient.
+
+For salmon and kallisto files, `lengthScaledTPM` multiplies each gene's TPM by its mean transcript length
+over the samples and scales each sample to its number of estimated reads, as tximport's manual describes that
+option. A gene's length in a sample is the mean of its transcripts' lengths weighted by TPM; samples in which
+the gene has no TPM are left out of its average, which is our own choice. The counts have not been compared
+with tximport's output.
+
+Python: [`ps.bulk`](api/bulk/index.md) · Rust: <a href="../rust/api/polariseq_core/bulk/"><code>polariseq_core::bulk</code></a>
+
 ### Cell-type proportions
 
 *After propeller (Phipson et al. 2022), with linear models and empirical Bayes (Smyth 2004).*
@@ -401,6 +435,8 @@ Python: [`ps.tl.compare_analyses`](api/tl/compare_analyses.md)
   gene expression data. *Nat. Biotechnol.* 33, 495–502 (2015).
 - Smyth, G. K. Linear models and empirical Bayes methods for assessing differential expression in
   microarray experiments. *Stat. Appl. Genet. Mol. Biol.* 3, Article 3 (2004).
+- Soneson, C., Love, M. I. & Robinson, M. D. Differential analyses for RNA-seq: transcript-level estimates
+  improve gene-level inferences. *F1000Research* 4, 1521 (2015).
 - Stuart, T. et al. Comprehensive integration of single-cell data. *Cell* 177, 1888–1902 (2019).
 - Tirosh, I. et al. Dissecting the multicellular ecosystem of metastatic melanoma by single-cell RNA-seq.
   *Science* 352, 189–196 (2016).

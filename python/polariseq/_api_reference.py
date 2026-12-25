@@ -52,6 +52,7 @@ import polariseq as ps
 | `ps.pp` | preprocessing: quality control, filters, doublets, normalization, gene selection, PCA, integration, the neighbour graph |
 | `ps.tl` | tools: clustering, embedding, markers, annotation, curation, trajectories, comparisons |
 | `ps.get` | tables taken out of an analysis |
+| `ps.bulk` | bulk RNA-seq from count tables: reading, quality control, comparisons |
 | `ps.pl` | plots (the `plot` extra: `pip install "polariseq[plot]"`) |
 
 ## Using it well
@@ -319,6 +320,17 @@ def reference() -> str:
         heading(f"`ps.{ns}`", about)
         for name, fn in _public(type(getattr(ps, ns))):
             parts.append(_entry(f"ps.{ns}.{name}", fn, skip_first=True))
+
+    heading("`ps.bulk`",
+            "Bulk RNA-seq from count tables: the readers return a `BulkData` (counts, sample sheet, "
+            "genes); `qc`, `log_cpm` and `pca` look at the samples; `compare` tests genes between "
+            "groups. It takes raw counts (or salmon and kallisto estimates), not normalised values.")
+    for name in ("BulkData", "from_frame", "read_counts", "read_featurecounts", "read_salmon",
+                 "read_kallisto"):
+        parts.append(_entry(f"ps.bulk.{name}", getattr(ps.bulk, name)))
+    parts.append(_entry("BulkData.drop", ps.bulk.BulkData.drop, skip_first=True))
+    for name in ("qc", "log_cpm", "pca", "compare"):
+        parts.append(_entry(f"ps.bulk.{name}", getattr(ps.bulk, name)))
 
     heading("`ps.pl`", "Plots. Every function takes `show=` and `save=` (a file path); most take "
                        "`ax=` to draw into an existing Matplotlib axis.")

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Bulk RNA-seq from count tables.** `ps.bulk` reads count tables (csv or tsv, featureCounts, salmon,
+  kallisto, DataFrames) with a sample sheet matched by name, reports per-sample quality and a PCA, and
+  tests genes between groups with limma-voom or limma-trend: `ps.bulk.compare(data, "~ batch + condition",
+  contrast=("condition", "treated", "control"))`. Formulas follow R's `model.matrix` names. New plots
+  `ps.pl.ma`, `ps.pl.sample_pca` and `ps.pl.mean_variance`; `ps.pl.volcano` also takes the new table. On a
+  generated paired design the voom results agree with edgeR 4.10.5 and limma 3.68.5. See the how-to
+  "Bulk RNA-seq from count tables".
+
 - **Covariates in comparisons.** `ps.tl.compare_conditions(..., covariates=["sex", "age", "batch"])`
   adjusts the pseudobulk test for properties of the samples. Log fold changes, t statistics and p-values
   match limma within 10⁻¹¹ relative on generated datasets. Without `covariates` the results are

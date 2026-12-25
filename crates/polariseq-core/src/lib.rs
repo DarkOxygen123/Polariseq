@@ -59,6 +59,7 @@
 //! | cell type scores | [`annotate`] |
 //! | conditions with donors as replicates | [`pseudobulk`] |
 //! | cell-type proportions between conditions | [`proportions`] |
+//! | bulk RNA-seq: filter, TMM, voom, limma-trend | [`bulk`] |
 //! | trajectories | [`trajectory`] (PAGA, pseudotime) |
 //! | matrices larger than memory | [`rowblocks`], [`store`], [`file_matrix`] |
 //!
@@ -99,6 +100,7 @@
 
 pub mod annotate;
 pub mod backend;
+pub mod bulk;
 pub mod clustering;
 pub mod compressed;
 pub mod de;

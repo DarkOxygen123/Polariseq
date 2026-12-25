@@ -34,6 +34,7 @@
     clippy::must_use_candidate
 )]
 
+mod bulk;
 mod compare;
 mod disk;
 mod doublets;
@@ -1598,6 +1599,10 @@ fn _polariseq(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(read_h5ad_metadata, m)?)?;
     m.add_function(wrap_pyfunction!(frame::read_h5ad_frame, m)?)?;
     m.add_function(wrap_pyfunction!(doublets::scrublet, m)?)?;
+    m.add_function(wrap_pyfunction!(bulk::bulk_filter, m)?)?;
+    m.add_function(wrap_pyfunction!(bulk::bulk_tmm, m)?)?;
+    m.add_function(wrap_pyfunction!(bulk::bulk_log_cpm, m)?)?;
+    m.add_function(wrap_pyfunction!(bulk::bulk_fit, m)?)?;
     m.add_function(wrap_pyfunction!(compare::pseudobulk_sums, m)?)?;
     m.add_function(wrap_pyfunction!(compare::compare_pseudobulk, m)?)?;
     m.add_function(wrap_pyfunction!(compare::compare_cells, m)?)?;
