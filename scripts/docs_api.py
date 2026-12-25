@@ -39,7 +39,8 @@ NAMESPACES = [
     ("pp", "ps.pp", "Preprocessing, in the usual order.", "_Preprocessing", "ps.pp.", [
         ("Quality control", ["calculate_qc_metrics", "filter_cells", "filter_genes", "scrublet"]),
         ("Normalization and gene selection",
-         ["normalize_total", "log1p", "highly_variable_genes", "renormalize"]),
+         ["normalize_total", "log1p", "highly_variable_genes", "normalize_pearson_residuals",
+          "renormalize"]),
         ("Embedding and graph", ["pca", "harmony_integrate", "neighbors"]),
     ]),
     ("tl", "ps.tl", "Tools on the neighbor graph and the clusters.", "_Tools", "ps.tl.", [

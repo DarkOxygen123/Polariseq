@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Analytic Pearson residuals** (Lause, Berens & Kobak 2021, Genome Biology).
+  `ps.pp.highly_variable_genes(flavor="pearson_residuals")` ranks genes from the raw counts by the variance
+  of their residuals without building the dense matrix, in memory or out of core, with `theta`, `clip` and
+  `batch_key`. `ps.pp.normalize_pearson_residuals` replaces the matrix with the residuals. On the test file
+  the selected genes match Scanpy 1.12.3 and residual variances agree within 10⁻¹³ relative. With
+  `clip=None` and batches, each batch is clipped at the square root of its own cell count, where Scanpy
+  reuses the first batch's value.
+
 - **Seurat v3 gene selection.** `ps.pp.highly_variable_genes(flavor="seurat_v3")` ranks genes from the raw
   counts by Seurat v3's normalized variance, in memory or out of core, before or after normalization.
   `batch_key` ranks each sample on its own curve and combines the ranks; `flavor="seurat_v3_paper"`

@@ -1786,7 +1786,7 @@ class _Preprocessing:
         adata = self._ensure_materialized(adata)
         X = adata.X
         if not _is_disk(X):
-            if "normalize" in adata.uns or "log1p" in adata.uns:
+            if any(k in adata.uns for k in ("normalize", "log1p", "pearson_residuals_normalization")):
                 raise ValueError("doublets are scored from raw counts: run ps.pp.scrublet before "
                                  "normalize_total and log1p (out of core it can run at any point)")
             if not _is_sparse(X):
@@ -2184,6 +2184,7 @@ class _Preprocessing:
             ``ps.pp.log1p``, ``ps.pp.renormalize``.
         """
         adata = self._ensure_materialized(adata)
+        _refuse_residuals(adata, "normalize_total")
         if _is_sparse(adata.X) or _is_disk(adata.X):
             totals = adata.X.normalize_total(float(target_sum))  # in place (a view out of core)
             if _is_sparse(adata.X):
@@ -2293,6 +2294,7 @@ class _Preprocessing:
             ``ps.pp.normalize_total``, ``ps.pp.highly_variable_genes``.
         """
         adata = self._ensure_materialized(adata)
+        _refuse_residuals(adata, "log1p")
         if _is_sparse(adata.X) or _is_disk(adata.X):
             adata.X.log1p()  # in place (a view out of core)
             if _is_sparse(adata.X):
@@ -2300,6 +2302,62 @@ class _Preprocessing:
         else:
             adata.X = np.log1p(adata.X).astype(np.float32)
         adata.uns["log1p"] = {"base": None}  # as Scanpy records it
+
+    def normalize_pearson_residuals(
+        self,
+        adata: AnnData,
+        theta: float = 100.0,
+        clip: float | None = None,
+    ) -> None:
+        """Replace the counts with their analytic Pearson residuals.
+
+        For each count, subtracts the count expected from the gene's total and the cell's total, divides
+        by the standard deviation of a negative binomial model, and clips the result (Lause, Berens &
+        Kobak 2021). It gives the values of ``scanpy.experimental.pp.normalize_pearson_residuals``, and
+        replaces ``normalize_total``, ``log1p`` and scaling. Follow it with ``pca``.
+
+        The sums are taken over the genes currently in the matrix, so select genes first. The result is a
+        dense float32 matrix of cells x genes, held in memory, also for an out-of-core analysis. It is
+        refused when it is larger than the memory budget, and a ``BudgetWarning`` is given when the PCA
+        that follows may not fit. A cell or gene with no counts gets residuals of 0.
+
+        Writes ``uns['pearson_residuals_normalization']``.
+
+        Args:
+            adata: The analysis, on raw counts.
+            theta: The overdispersion of the negative binomial model. Infinity gives the Poisson model.
+            clip: The largest absolute residual. Left out, the square root of the number of cells.
+
+        Examples:
+            ```python
+            ps.pp.highly_variable_genes(adata, n_top_genes=2000, flavor="pearson_residuals", subset=True)
+            ps.pp.normalize_pearson_residuals(adata)
+            ps.pp.pca(adata, n_components=50)
+            ```
+
+        See also:
+            ``ps.pp.highly_variable_genes``, ``ps.pp.pca``.
+        """
+        _check_residual_args("normalize_pearson_residuals", theta, clip)
+        adata = self._ensure_materialized(adata)
+        X = adata.X
+        if (any(k in adata.uns for k in ("normalize", "log1p", "pearson_residuals_normalization"))
+                or (_is_disk(X) and any(X.transforms()))):
+            raise ValueError("normalize_pearson_residuals needs raw counts, and this matrix is already "
+                             "normalized: run it instead of normalize_total and log1p")
+        _check_dense_fits(adata.n_obs, adata.n_vars, "normalize_pearson_residuals")
+        if not (_is_sparse(X) or _is_disk(X)):
+            X = SparseMatrix.from_dense(np.ascontiguousarray(X, dtype=np.float32))
+        from polariseq._polariseq import pearson_residuals
+
+        residuals, integers = pearson_residuals(X, theta=float(theta),
+                                                clip=None if clip is None else float(clip))
+        if not integers:
+            _warn_not_counts("normalize_pearson_residuals")
+        adata.X = residuals
+        adata.uns["pearson_residuals_normalization"] = {
+            "theta": float(theta), "clip": None if clip is None else float(clip),
+            "computed_on": "adata.X"}
 
     def highly_variable_genes(
         self,
@@ -2313,7 +2371,9 @@ class _Preprocessing:
         lowess_frac: float = 0.1,
         include: list[str] | None = None,
         batch_key: str | None = None,
-        span: float = 0.3,
+        span: float | None = None,
+        theta: float | None = None,
+        clip: float | None = None,
     ) -> None:
         """Select the genes that vary most between cells.
 
@@ -2340,6 +2400,14 @@ class _Preprocessing:
           of such batches (``'seurat_v3_paper'`` orders by the number of batches first). Writes
           ``var['means']``, ``var['variances']``, ``var['variances_norm']``,
           ``var['highly_variable_rank']`` and, with ``batch_key``, ``var['highly_variable_nbatches']``.
+        - ``flavor='pearson_residuals'``: the variance of analytic Pearson residuals (Lause, Berens &
+          Kobak 2021), as ``scanpy.experimental.pp.highly_variable_genes`` computes it. It reads the raw
+          counts, wherever they are held, and never builds the dense matrix. With ``batch_key``, genes are
+          ordered by the number of batches where they make the top ``n_top_genes``, then by their median
+          rank there. With ``clip=None`` each batch is clipped at the square root of its own number of
+          cells. Writes ``var['means']``, ``var['variances']``, ``var['residual_variances']``,
+          ``var['highly_variable_rank']`` and, with ``batch_key``, ``var['highly_variable_nbatches']``
+          and ``var['highly_variable_intersection']``.
 
         In the default ``'polariseq'`` workflow, genes are ranked as ``'seurat'`` among those detected in
         more than 1% of the cells, so that genes seen in a handful of cells do not crowd out the
@@ -2348,7 +2416,8 @@ class _Preprocessing:
         Args:
             adata: The analysis, after ``log1p``.
             n_top_genes: The number of genes to select.
-            flavor: ``'seurat'``, ``'scarf'``, ``'seurat_v3'`` or ``'seurat_v3_paper'``. Left out, the workflow decides (``ps.set_workflow``):
+            flavor: ``'seurat'``, ``'scarf'``, ``'seurat_v3'``, ``'seurat_v3_paper'`` or
+                ``'pearson_residuals'``. Left out, the workflow decides (``ps.set_workflow``):
                 ``'polariseq'`` ranks as ``'seurat'`` among the genes detected in more than 1% of the
                 cells, ``'scanpy'`` as ``'seurat'`` over every gene.
             subset: Keep only the selected genes.
@@ -2360,9 +2429,14 @@ class _Preprocessing:
             include: Genes to keep whatever the ranking says, by name. They are added to the top
                 ``n_top_genes`` and marked in ``var['included']``. A name that is not among the current
                 genes is an error that says why and suggests the closest names.
-            batch_key: ``'seurat_v3'`` only: an ``obs`` column of batches. Each batch gets its own curve
-                and ranking, and the rankings are combined.
-            span: ``'seurat_v3'`` only: the share of genes in each local fit of the LOESS curve.
+            batch_key: ``'seurat_v3'`` and ``'pearson_residuals'``: an ``obs`` column of batches. Each
+                batch gets its own ranking, and the rankings are combined.
+            span: ``'seurat_v3'`` only: the share of genes in each local fit of the LOESS curve (default
+                0.3).
+            theta: ``'pearson_residuals'`` only: the overdispersion of the negative binomial model (default
+                100). Infinity gives the Poisson model.
+            clip: ``'pearson_residuals'`` only: the largest absolute residual. Left out, the square root of
+                the number of cells.
 
         Examples:
             ```python
@@ -2370,6 +2444,7 @@ class _Preprocessing:
             ps.pl.highly_variable_genes(adata)
             ps.pp.highly_variable_genes(adata, n_top_genes=2000, subset=True, include=["CD8A"])
             ps.pp.highly_variable_genes(adata, n_top_genes=3000, flavor="seurat_v3", batch_key="sample")
+            ps.pp.highly_variable_genes(adata, n_top_genes=2000, flavor="pearson_residuals")
             ```
 
         See also:
@@ -2389,24 +2464,38 @@ class _Preprocessing:
             flavor = "seurat"
             if _WORKFLOW == "polariseq" and min_cells is None:
                 min_cells = int(0.01 * adata.n_obs)
-        if flavor not in ("seurat", "scarf", "seurat_v3", "seurat_v3_paper"):
+        if flavor not in ("seurat", "scarf", "seurat_v3", "seurat_v3_paper", "pearson_residuals"):
             raise NotImplementedError(
-                f"flavor={flavor!r} is not implemented; 'seurat', 'scarf', 'seurat_v3' and "
-                "'seurat_v3_paper' are available"
+                f"flavor={flavor!r} is not implemented; 'seurat', 'scarf', 'seurat_v3', "
+                "'seurat_v3_paper' and 'pearson_residuals' are available"
             )
         v3 = flavor in ("seurat_v3", "seurat_v3_paper")
-        if not v3 and batch_key is not None:
-            raise ValueError(f"highly_variable_genes: batch_key works with flavor='seurat_v3', not {flavor!r}")
-        if v3 and (min_cells is not None or n_bins is not None):
-            raise ValueError("highly_variable_genes: flavor='seurat_v3' ranks every gene and uses no mean "
+        pearson = flavor == "pearson_residuals"
+        if not (v3 or pearson) and batch_key is not None:
+            raise ValueError("highly_variable_genes: batch_key works with flavor='seurat_v3' or "
+                             f"'pearson_residuals', not {flavor!r}")
+        if (v3 or pearson) and (min_cells is not None or n_bins is not None):
+            raise ValueError(f"highly_variable_genes: flavor={flavor!r} ranks every gene and uses no mean "
                              "bins, so it takes neither min_cells nor n_bins")
+        if not v3 and span is not None:
+            raise ValueError(f"highly_variable_genes: span works with flavor='seurat_v3', not {flavor!r}")
+        if not pearson and (theta is not None or clip is not None):
+            raise ValueError("highly_variable_genes: theta and clip work with flavor='pearson_residuals', "
+                             f"not {flavor!r}")
+        if pearson:
+            theta = 100.0 if theta is None else theta
+            _check_residual_args("highly_variable_genes", theta, clip)
         adata = self._ensure_materialized(adata)
         forced = None
         if include is not None:
             forced = _checks.gene_positions(adata.var_names, include, what="include",
                                             source_names=_source_gene_names(adata))
-        if v3:
-            hvg_mask = _hvg_seurat_v3(adata, int(n_top_genes), flavor, batch_key, float(span))
+        if v3 or pearson:
+            if v3:
+                hvg_mask = _hvg_seurat_v3(adata, int(n_top_genes), flavor, batch_key,
+                                          0.3 if span is None else float(span))
+            else:
+                hvg_mask = _hvg_pearson(adata, int(n_top_genes), batch_key, float(theta), clip)
             if forced is not None:
                 X = adata.X if (_is_sparse(adata.X) or _is_disk(adata.X)) else None
                 hvg_mask = _add_included(adata, X, hvg_mask, forced, 0)
@@ -4717,28 +4806,18 @@ def _subset_genes(adata: Any, mask: np.ndarray) -> None:
 def _hvg_seurat_v3(adata: Any, n_top_genes: int, flavor: str, batch_key: str | None,
                    span: float) -> np.ndarray:
     """Seurat v3 selection from the raw counts; writes Scanpy's columns and returns the mask."""
-    from polariseq import _checks, _compare
+    from polariseq import _compare
     from polariseq._polariseq import hvg_seurat_v3
 
     if not span > 0:
         raise ValueError(f"highly_variable_genes: span must be positive, not {span}")
-    n = adata.n_obs
-    if batch_key is None:
-        batch, n_batches = np.zeros(n, dtype=np.uint32), 1
-    else:
-        _checks.groups_column(adata, batch_key, what="highly_variable_genes", arg="batch_key")
-        cat = _compare.categorical(adata.obs[batch_key])
-        codes = np.asarray(cat.codes, dtype=np.int64)
-        if (codes < 0).any():
-            raise ValueError(f"highly_variable_genes: obs[{batch_key!r}] is missing for "
-                             f"{int((codes < 0).sum()):,} cells; give every cell a batch")
-        present, inv, sizes = np.unique(codes, return_inverse=True, return_counts=True)
-        lone = [str(cat.categories[c]) for c, k in zip(present, sizes, strict=True) if k < 2]
-        if lone:
-            raise ValueError(f"highly_variable_genes: batch {', '.join(map(repr, lone))} of "
-                             f"obs[{batch_key!r}] has one cell, so its gene variances are undefined; "
-                             "merge it into another batch or drop the cell")
-        batch, n_batches = inv.astype(np.uint32), len(present)
+    batch, names, sizes = _hvg_batches(adata, batch_key)
+    lone = [name for name, k in zip(names, sizes, strict=True) if k < 2]
+    if batch_key is not None and lone:
+        raise ValueError(f"highly_variable_genes: batch {', '.join(map(repr, lone))} of "
+                         f"obs[{batch_key!r}] has one cell, so its gene variances are undefined; "
+                         "merge it into another batch or drop the cell")
+    n_batches = len(names)
     try:
         src = _compare.raw_counts(adata)
     except ValueError as e:
@@ -4760,6 +4839,93 @@ def _hvg_seurat_v3(adata: Any, n_top_genes: int, flavor: str, batch_key: str | N
     adata.uns["hvg"] = {"flavor": flavor, "n_top_genes": int(r["n_hvg"]), "span": span}
     if batch_key is not None:
         adata.uns["hvg"]["batch_key"] = batch_key
+    return mask
+
+
+def _hvg_batches(adata: Any, batch_key: str | None) -> tuple[np.ndarray, list[str], np.ndarray]:
+    """Each cell's batch number for gene selection, and each batch's name and size."""
+    from polariseq import _checks, _compare
+
+    if batch_key is None:
+        return np.zeros(adata.n_obs, dtype=np.uint32), ["all"], np.array([adata.n_obs])
+    _checks.groups_column(adata, batch_key, what="highly_variable_genes", arg="batch_key")
+    cat = _compare.categorical(adata.obs[batch_key])
+    codes = np.asarray(cat.codes, dtype=np.int64)
+    if (codes < 0).any():
+        raise ValueError(f"highly_variable_genes: obs[{batch_key!r}] is missing for "
+                         f"{int((codes < 0).sum()):,} cells; give every cell a batch")
+    present, inv, sizes = np.unique(codes, return_inverse=True, return_counts=True)
+    return inv.astype(np.uint32), [str(cat.categories[c]) for c in present], sizes
+
+
+def _check_residual_args(what: str, theta: float, clip: float | None) -> None:
+    if not theta > 0:
+        raise ValueError(f"{what}: theta must be above 0, not {theta}")
+    if clip is not None and not clip >= 0:
+        raise ValueError(f"{what}: clip must be 0 or more, or None, not {clip}")
+
+
+def _refuse_residuals(adata: Any, what: str) -> None:
+    if "pearson_residuals_normalization" in adata.uns:
+        raise ValueError(f"{what} needs counts, and this matrix holds Pearson residuals, which are already "
+                         "normalized: go straight to ps.pp.pca")
+
+
+def _warn_not_counts(what: str) -> None:
+    import warnings
+
+    warnings.warn(f"{what} expects raw counts, but the matrix holds values that are not "
+                  "non-negative integers", stacklevel=3)
+
+
+def _check_dense_fits(n_cells: int, n_genes: int, what: str) -> None:
+    """Refuse a dense float32 matrix larger than the budget, and warn when the
+    copies PCA makes of it are predicted to exceed the budget."""
+    import warnings
+
+    b = budget()
+    need = n_cells * n_genes * 4
+    size = f"a dense {n_cells:,} x {n_genes:,} matrix of {need / 1e9:.1f} GB"
+    advice = ('Select genes first: ps.pp.highly_variable_genes(adata, n_top_genes=2000, '
+              'flavor="pearson_residuals", subset=True).')
+    if need > b.ram_bytes:
+        raise MemoryError(f"{what} would build {size}, above the {b.ram_gb:.1f} GB budget. {advice}")
+    if 3 * need > b.ram_bytes:
+        warnings.warn(f"{what} builds {size}; PCA on it needs about three times that, above the "
+                      f"{b.ram_gb:.1f} GB budget. {advice}", BudgetWarning, stacklevel=3)
+
+
+def _hvg_pearson(adata: Any, n_top_genes: int, batch_key: str | None, theta: float,
+                 clip: float | None) -> np.ndarray:
+    """Selection by Pearson residual variance from the raw counts; writes Scanpy's
+    columns and returns the mask."""
+    from polariseq import _compare
+    from polariseq._polariseq import hvg_pearson_residuals
+
+    batch, names, _ = _hvg_batches(adata, batch_key)
+    try:
+        src = _compare.raw_counts(adata)
+    except ValueError as e:
+        raise ValueError("highly_variable_genes(flavor='pearson_residuals') needs the raw counts, and "
+                         "this matrix is normalized with no file to read them from: read the data "
+                         "with ps.read_h5ad, or select genes before normalizing") from e
+    r = hvg_pearson_residuals(src["source"], _compare._per_source_row(src, batch), len(names),
+                              n_top_genes, theta=theta,
+                              clip=None if clip is None else float(clip), **_compare._file_args(src))
+    if not r["integers"]:
+        _warn_not_counts("highly_variable_genes(flavor='pearson_residuals')")
+    mask = np.asarray(r["mask"], dtype=bool)
+    nbatches = np.asarray(r["highly_variable_nbatches"], dtype=np.int64)
+    adata.var["means"] = np.asarray(r["means"])
+    adata.var["variances"] = np.asarray(r["variances"])
+    adata.var["residual_variances"] = np.asarray(r["residual_variances"])
+    adata.var["highly_variable_rank"] = np.asarray(r["highly_variable_rank"], dtype=np.float32)
+    if batch_key is not None:
+        adata.var["highly_variable_nbatches"] = nbatches
+        adata.var["highly_variable_intersection"] = nbatches == len(names)
+    adata.var["highly_variable"] = mask
+    adata.uns["hvg"] = {"flavor": "pearson_residuals", "n_top_genes": int(r["n_hvg"]), "theta": theta,
+                        "clip": None if clip is None else float(clip), "batch_key": batch_key}
     return mask
 
 

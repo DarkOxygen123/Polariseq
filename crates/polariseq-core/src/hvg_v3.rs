@@ -367,7 +367,7 @@ impl std::error::Error for SeuratV3Error {}
 /// Mean and sample variance (`n - 1`) from cell count, sum and sum of
 /// squares; a variance below zero from rounding is 0.
 #[allow(clippy::cast_precision_loss)]
-fn mean_var(cells: u64, sum: f64, sumsq: f64) -> (f64, f64) {
+pub(crate) fn mean_var(cells: u64, sum: f64, sumsq: f64) -> (f64, f64) {
     let n = cells as f64;
     let mean = sum / n;
     let var = ((sumsq - sum * mean) / (n - 1.0)).max(0.0);
@@ -484,9 +484,7 @@ pub fn hvg_seurat_v3(
 
     let batches: Vec<usize> = (0..raw.n_batches).filter(|&b| curves.present[b]).collect();
     let mut norm_sum = vec![0.0_f64; g];
-    let mut ranks: Vec<Vec<f32>> = vec![Vec::new(); g];
-    let mut nbatches = vec![0_u32; g];
-    let mut order: Vec<usize> = (0..g).collect();
+    let mut ranking = BatchRanking::new(g, n_top_genes);
     for &b in &batches {
         let base = b * g;
         let n = capped.cells[b] as f64;
@@ -501,48 +499,16 @@ pub fn hvg_seurat_v3(
         for (s, v) in norm_sum.iter_mut().zip(&ngv) {
             *s += v;
         }
-        // Rank 0 is the largest normalized variance; NaN ranks last.
-        order.sort_by(|&p, &q| descending_nan_last(ngv[p], ngv[q]));
-        for (r, &j) in order.iter().enumerate() {
-            if r < n_top_genes {
-                nbatches[j] += 1;
-                ranks[j].push(r as f32);
-            }
-        }
-        order.sort_unstable();
+        ranking.add_batch(&ngv);
     }
     let k = batches.len().max(1) as f64;
     let variances_norm: Vec<f64> = norm_sum.iter().map(|s| s / k).collect();
-    let rank: Vec<f32> = ranks
-        .iter_mut()
-        .map(|r| {
-            if r.is_empty() {
-                return f32::NAN;
-            }
-            r.sort_by(f32::total_cmp);
-            let m = r.len();
-            if m % 2 == 1 {
-                r[m / 2]
-            } else {
-                ((f64::from(r[m / 2 - 1]) + f64::from(r[m / 2])) / 2.0) as f32
-            }
-        })
-        .collect();
-
-    let by_rank = |p: usize, q: usize| ascending_nan_last(rank[p], rank[q]);
-    let by_batches = |p: usize, q: usize| nbatches[q].cmp(&nbatches[p]);
-    order.sort_by(|&p, &q| {
-        if paper {
-            by_batches(p, q).then_with(|| by_rank(p, q))
-        } else {
-            by_rank(p, q).then_with(|| by_batches(p, q))
-        }
-    });
-    let mut mask = vec![false; g];
-    for &j in order.iter().take(n_top_genes) {
-        mask[j] = true;
-    }
-    let n_hvg = mask.iter().filter(|&&s| s).count();
+    let Ranked {
+        mask,
+        rank,
+        nbatches,
+        n_hvg,
+    } = ranking.finish(paper);
     HvgSeuratV3 {
         mask,
         means,
@@ -551,6 +517,94 @@ pub fn hvg_seurat_v3(
         rank,
         nbatches,
         n_hvg,
+    }
+}
+
+/// Scanpy's combination of per-batch gene scores: in each batch the genes are
+/// ranked by score (0 is the largest), and a gene keeps the ranks at which it
+/// made the top `n_top_genes`.
+pub(crate) struct BatchRanking {
+    n_top_genes: usize,
+    order: Vec<usize>,
+    ranks: Vec<Vec<f32>>,
+    nbatches: Vec<u32>,
+}
+
+/// The combined selection of a [`BatchRanking`].
+pub(crate) struct Ranked {
+    pub(crate) mask: Vec<bool>,
+    /// Median rank over the batches where the gene made the top (NaN if none).
+    pub(crate) rank: Vec<f32>,
+    pub(crate) nbatches: Vec<u32>,
+    pub(crate) n_hvg: usize,
+}
+
+impl BatchRanking {
+    pub(crate) fn new(n_genes: usize, n_top_genes: usize) -> Self {
+        Self {
+            n_top_genes,
+            order: (0..n_genes).collect(),
+            ranks: vec![Vec::new(); n_genes],
+            nbatches: vec![0; n_genes],
+        }
+    }
+
+    /// Rank one batch's scores. NaN ranks last and gene order breaks ties.
+    #[allow(clippy::cast_precision_loss)]
+    pub(crate) fn add_batch(&mut self, score: &[f64]) {
+        self.order
+            .sort_by(|&p, &q| descending_nan_last(score[p], score[q]));
+        for (r, &j) in self.order.iter().enumerate() {
+            if r < self.n_top_genes {
+                self.nbatches[j] += 1;
+                self.ranks[j].push(r as f32);
+            }
+        }
+        self.order.sort_unstable();
+    }
+
+    /// The top `n_top_genes` by median rank, then number of batches; with
+    /// `batches_first`, by number of batches, then median rank.
+    #[allow(clippy::cast_possible_truncation)]
+    pub(crate) fn finish(mut self, batches_first: bool) -> Ranked {
+        let rank: Vec<f32> = self
+            .ranks
+            .iter_mut()
+            .map(|r| {
+                if r.is_empty() {
+                    return f32::NAN;
+                }
+                r.sort_by(f32::total_cmp);
+                let m = r.len();
+                if m % 2 == 1 {
+                    r[m / 2]
+                } else {
+                    ((f64::from(r[m / 2 - 1]) + f64::from(r[m / 2])) / 2.0) as f32
+                }
+            })
+            .collect();
+        let nbatches = self.nbatches;
+        let by_rank = |p: usize, q: usize| ascending_nan_last(rank[p], rank[q]);
+        let by_batches = |p: usize, q: usize| nbatches[q].cmp(&nbatches[p]);
+        let mut order = self.order;
+        order.sort_by(|&p, &q| {
+            if batches_first {
+                by_batches(p, q).then_with(|| by_rank(p, q))
+            } else {
+                by_rank(p, q).then_with(|| by_batches(p, q))
+            }
+        });
+        let mut mask = vec![false; rank.len()];
+        for &j in order.iter().take(self.n_top_genes) {
+            mask[j] = true;
+        }
+        let n_hvg = mask.iter().filter(|&&s| s).count();
+        Ranked {
+            mask,
+            rank,
+            nbatches,
+            n_hvg,
+        }
     }
 }
 

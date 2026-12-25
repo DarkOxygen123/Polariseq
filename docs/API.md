@@ -582,7 +582,7 @@ The method is Harmony (Korsunsky et al. 2019), as R harmony 2 and harmonypy 2 ru
 ### `ps.pp.highly_variable_genes`
 
 ```python
-ps.pp.highly_variable_genes(adata: AnnData, n_top_genes: int = 2000, *, flavor: str | None = None, subset: bool = False, min_cells: int | None = None, n_bins: int | None = None, lowess_frac: float = 0.1, include: list[str] | None = None, batch_key: str | None = None, span: float = 0.3) -> None
+ps.pp.highly_variable_genes(adata: AnnData, n_top_genes: int = 2000, *, flavor: str | None = None, subset: bool = False, min_cells: int | None = None, n_bins: int | None = None, lowess_frac: float = 0.1, include: list[str] | None = None, batch_key: str | None = None, span: float | None = None, theta: float | None = None, clip: float | None = None) -> None
 ```
 
 Select the genes that vary most between cells.
@@ -594,6 +594,7 @@ Three rankings:
 - `flavor='seurat'`: Seurat's dispersion method (Satija et al. 2015), computed step for step as Scanpy computes it, so the selected genes agree with Scanpy's on the same data. Writes `var['means']`, `var['dispersions']` and `var['dispersions_norm']`.
 - `flavor='scarf'`: Scarf's ranking (Dhapola et al. 2022). Genes are binned by mean expression, a smooth curve (LOWESS) is fitted through each bin's least variable gene, and genes are ranked by their variance above that curve. Writes `var['log_mean']`, `var['log_var']`, `var['corrected_var']` and `var['detected']`.
 - `flavor='seurat_v3'`: Seurat v3's normalized variance (Stuart et al. 2019), computed as Scanpy computes it. It reads the raw counts, wherever they are held, so it can run before or after normalization. Within each batch a LOESS curve of log variance against log mean gives each gene an expected spread; counts are capped at mean + spread × √cells, and genes are ranked by the variance of the capped counts over the expected one. With `batch_key`, genes are ordered by their median rank over the batches where they make the top `n_top_genes`, then by the number of such batches (`'seurat_v3_paper'` orders by the number of batches first). Writes `var['means']`, `var['variances']`, `var['variances_norm']`, `var['highly_variable_rank']` and, with `batch_key`, `var['highly_variable_nbatches']`.
+- `flavor='pearson_residuals'`: the variance of analytic Pearson residuals (Lause, Berens & Kobak 2021), as `scanpy.experimental.pp.highly_variable_genes` computes it. It reads the raw counts, wherever they are held, and never builds the dense matrix. With `batch_key`, genes are ordered by the number of batches where they make the top `n_top_genes`, then by their median rank there. With `clip=None` each batch is clipped at the square root of its own number of cells. Writes `var['means']`, `var['variances']`, `var['residual_variances']`, `var['highly_variable_rank']` and, with `batch_key`, `var['highly_variable_nbatches']` and `var['highly_variable_intersection']`.
 
 In the default `'polariseq'` workflow, genes are ranked as `'seurat'` among those detected in more than 1% of the cells, so that genes seen in a handful of cells do not crowd out the informative ones. The settings are kept in `uns['hvg']`.
 
@@ -601,14 +602,16 @@ In the default `'polariseq'` workflow, genes are ranked as `'seurat'` among thos
 |---|---|---|---|
 | `adata` | AnnData | required | The analysis, after `log1p`. |
 | `n_top_genes` | int | `2000` | The number of genes to select. |
-| `flavor` | str \| None | `None` | `'seurat'`, `'scarf'`, `'seurat_v3'` or `'seurat_v3_paper'`. Left out, the workflow decides (`ps.set_workflow`): `'polariseq'` ranks as `'seurat'` among the genes detected in more than 1% of the cells, `'scanpy'` as `'seurat'` over every gene. |
+| `flavor` | str \| None | `None` | `'seurat'`, `'scarf'`, `'seurat_v3'`, `'seurat_v3_paper'` or `'pearson_residuals'`. Left out, the workflow decides (`ps.set_workflow`): `'polariseq'` ranks as `'seurat'` among the genes detected in more than 1% of the cells, `'scanpy'` as `'seurat'` over every gene. |
 | `subset` | bool | `False` | Keep only the selected genes. |
 | `min_cells` | int \| None | `None` | A gene must be detected in more cells than this to be ranked. For `'scarf'` the default is 1% of the cells; for `'seurat'` it is no floor, as in Scanpy. |
 | `n_bins` | int \| None | `None` | The number of mean-expression bins (default 20 for `'seurat'`, 200 for `'scarf'`). |
 | `lowess_frac` | float | `0.1` | `'scarf'` only: the share of the bins' genes in each local fit of the curve. |
 | `include` | list[str] \| None | `None` | Genes to keep whatever the ranking says, by name. They are added to the top `n_top_genes` and marked in `var['included']`. A name that is not among the current genes is an error that says why and suggests the closest names. |
-| `batch_key` | str \| None | `None` | `'seurat_v3'` only: an `obs` column of batches. Each batch gets its own curve and ranking, and the rankings are combined. |
-| `span` | float | `0.3` | `'seurat_v3'` only: the share of genes in each local fit of the LOESS curve. |
+| `batch_key` | str \| None | `None` | `'seurat_v3'` and `'pearson_residuals'`: an `obs` column of batches. Each batch gets its own ranking, and the rankings are combined. |
+| `span` | float \| None | `None` | `'seurat_v3'` only: the share of genes in each local fit of the LOESS curve (default 0.3). |
+| `theta` | float \| None | `None` | `'pearson_residuals'` only: the overdispersion of the negative binomial model (default 100). Infinity gives the Poisson model. |
+| `clip` | float \| None | `None` | `'pearson_residuals'` only: the largest absolute residual. Left out, the square root of the number of cells. |
 
 ### `ps.pp.log1p`
 
@@ -645,6 +648,26 @@ Writes `obsp['distances']` (each cell's neighbors and their distances), `obsp['c
 | `metric` | str | `'euclidean'` | `'euclidean'` or `'cosine'`. |
 | `approximate` | bool \| None | `None` | `True` always uses NN-Descent, `False` always the exact search; left out, the exact search is used up to 10,000 cells. |
 | `seed` | int | `42` | Random seed of NN-Descent. |
+
+### `ps.pp.normalize_pearson_residuals`
+
+```python
+ps.pp.normalize_pearson_residuals(adata: AnnData, theta: float = 100.0, clip: float | None = None) -> None
+```
+
+Replace the counts with their analytic Pearson residuals.
+
+For each count, subtracts the count expected from the gene's total and the cell's total, divides by the standard deviation of a negative binomial model, and clips the result (Lause, Berens & Kobak 2021). It gives the values of `scanpy.experimental.pp.normalize_pearson_residuals`, and replaces `normalize_total`, `log1p` and scaling. Follow it with `pca`.
+
+The sums are taken over the genes currently in the matrix, so select genes first. The result is a dense float32 matrix of cells x genes, held in memory, also for an out-of-core analysis. It is refused when it is larger than the memory budget, and a `BudgetWarning` is given when the PCA that follows may not fit. A cell or gene with no counts gets residuals of 0.
+
+Writes `uns['pearson_residuals_normalization']`.
+
+| argument | type | default | meaning |
+|---|---|---|---|
+| `adata` | AnnData | required | The analysis, on raw counts. |
+| `theta` | float | `100.0` | The overdispersion of the negative binomial model. Infinity gives the Poisson model. |
+| `clip` | float \| None | `None` | The largest absolute residual. Left out, the square root of the number of cells. |
 
 ### `ps.pp.normalize_total`
 
