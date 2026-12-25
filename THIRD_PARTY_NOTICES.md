@@ -131,7 +131,7 @@ normalisation and the `flavor="seurat"` selection of highly variable genes
 (`preprocess.rs`), the conventions of `pp.pca` and `pp.scale` (`pca.rs`),
 the connectivities of `pp.neighbors` (`umap.rs`), the t-test of
 `tl.rank_genes_groups` with its fold changes (`de.rs` and
-`python/polariseq/__init__.py`), the transition matrix of `tl.diffmap`, the
+`python/polariseq/_tl.py`), the transition matrix of `tl.diffmap`, the
 pseudotime rule of `tl.dpt` with its 0.9994 threshold, and the connectivities
 and tree of `tl.paga` (`trajectory.rs`). The Python package stores results in the
 places Scanpy uses, so that Scanpy's tools and plots read them.

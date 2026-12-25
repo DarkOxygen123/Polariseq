@@ -14,6 +14,7 @@ import sys
 
 import polariseq as ps
 import pytest
+from polariseq import _session
 from polariseq.planning import estimate, max_cells
 from polariseq.resources import Budget, detect_resources
 
@@ -81,7 +82,7 @@ class TestBudget:
         # The budget object only: the worker pool is per process and cannot
         # be resized, so letting this test size it would set the thread
         # count of every test after it (see the next test for the pool).
-        monkeypatch.setattr(ps, "_apply_threads", lambda b, asked: b)
+        monkeypatch.setattr(_session, "_apply_threads", lambda b, asked: b)
         before = ps.budget()
         try:
             b = ps.set_budget(ram_gb=3.5, threads=2, allow_lossy=True)
@@ -91,7 +92,7 @@ class TestBudget:
             # The deprecated alias still works.
             assert ps.set_resources(max_ram_gb=2.0).ram_gb == pytest.approx(2.0)
         finally:
-            ps._BUDGET = before
+            _session._BUDGET = before
 
 
     def test_set_budget_sizes_the_worker_pool(self) -> None:
@@ -257,7 +258,7 @@ class TestAgainstMeasurement:
                 "load", "qc", "hvg", "hvg subset", "pca", "neighbors",
             }
         finally:
-            ps._BUDGET = before
+            _session._BUDGET = before
 
 
 class TestPlanApi:
@@ -277,7 +278,7 @@ class TestPlanApi:
             ps.set_budget(ram_gb=8)
             assert ps.max_cells(storage="spill") > ps.max_cells(storage="ram") > 0
         finally:
-            ps._BUDGET = before
+            _session._BUDGET = before
 
 
 def test_recommendation_is_a_mode_the_api_runs() -> None:

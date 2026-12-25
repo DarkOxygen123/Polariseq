@@ -134,8 +134,9 @@ class PolariseqDocstrings(griffe.Extension):
 
     def on_function_instance(self, *, func: griffe.Function, **kwargs) -> None:
         # ``ps.resources`` is a function and a module of the same name; the module wins the
-        # member slot, so keep the function to put back under its own key.
-        if func.parent is not None and func.parent.path == "polariseq" and func.name == "resources":
+        # member slot of the package, so keep the function to put back under its own key.
+        parent = func.parent.path if func.parent is not None else None
+        if parent == "polariseq._session" and func.name == "resources":
             self._shadowed[func.name] = func
 
     def on_package(self, *, pkg: griffe.Module, **kwargs) -> None:

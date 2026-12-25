@@ -12,6 +12,7 @@ import warnings
 
 import polariseq as ps
 import pytest
+from polariseq import _session
 
 FIXTURE = "tests/data/medium_10kx2k.h5ad"
 
@@ -24,7 +25,7 @@ def ram_budget(monkeypatch):
     a test never touches the worker pool, which cannot be resized.
     """
     def _set(gb: float) -> None:
-        monkeypatch.setattr(ps, "_BUDGET", ps.budget().with_overrides(ram_gb=gb))
+        monkeypatch.setattr(_session, "_BUDGET", ps.budget().with_overrides(ram_gb=gb))
     return _set
 
 

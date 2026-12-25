@@ -16,6 +16,7 @@ import os
 import numpy as np
 import polariseq as ps
 import pytest
+from polariseq import _anndata, _inputs
 
 ad = pytest.importorskip("anndata")
 pd = pytest.importorskip("pandas")
@@ -183,7 +184,7 @@ def test_planning_passes_the_densest_file_to_the_estimate(files, monkeypatch) ->
         seen.append(kwargs.get("densest_nnz_per_row"))
         return real(*args, **kwargs)
 
-    monkeypatch.setattr(ps, "_estimate", spy)
+    monkeypatch.setattr(_inputs, "_estimate", spy)
     p = ps.plan(files, verbose=False)
     want = int(max(d["nnz"] / d["n_cells"] for d in p.datasets))
     assert seen == [want] and want > 0
@@ -201,7 +202,8 @@ def test_the_peak_announced_when_the_copy_opens_is_the_plans(files, proj, monkey
         seen.append(kwargs.get("densest_nnz_per_row"))
         return real(*args, **kwargs)
 
-    monkeypatch.setattr(ps, "_estimate", spy)
+    monkeypatch.setattr(_inputs, "_estimate", spy)
+    monkeypatch.setattr(_anndata, "_estimate", spy)
     adata = ps.read_h5ad(files, mode="out-of-core")
     ps.pp.calculate_qc_metrics(adata)
     assert len(seen) >= 2 and None not in seen and len(set(seen)) == 1

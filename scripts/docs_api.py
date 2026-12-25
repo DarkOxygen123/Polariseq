@@ -100,7 +100,7 @@ def _locate(pkg, owner: str | None, name: str) -> tuple[str, object]:
         obj = pkg.members[name]
         if obj.is_module:  # ps.resources: the function shares its name with a module
             return f"polariseq.{name}_function", pkg.members[f"{name}_function"]
-        return (obj.target_path if obj.is_alias else obj.path), obj
+        return f"polariseq.{name}", obj
     if owner == "data":
         cls = "AnnData" if name in pkg.members["AnnData"].members else "LazyAnnData"
         return f"polariseq.{cls}.{name}", pkg.members[cls].members[name]
