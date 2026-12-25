@@ -3183,6 +3183,7 @@ class _Tools:
         sample_key: str | None = None,
         conditions: list[str] | None = None,
         groups: list[str] | None = None,
+        covariates: str | list[str] | None = None,
         min_cells: int = 10,
         key_added: str = "compare_conditions",
     ) -> Any:
@@ -3199,6 +3200,16 @@ class _Tools:
         t-test. Cells from one donor are not independent, so these p-values overstate the evidence: use
         them to explore, and replicates to conclude.
 
+        With ``covariates``, the model of each cell type also holds properties of the samples, such as
+        sex, age or batch, so the conditions are compared at equal values of them. A numeric column
+        enters as one number. A text, boolean or categorical column enters as groups, each compared
+        with the first one present. Batches coded as integers are numbers to this function: make such a
+        column categorical first. A covariate has one value per sample (replicate and condition). One
+        that cannot change the answer in a cell type (the same in all its samples, or fixed for each
+        donor in a paired design) is left out there. A cell type whose conditions change exactly
+        together with a covariate or the replicates is not compared, and the warning says so.
+        Covariates need ``sample_key``.
+
         Writes the table, a summary per cell type and the settings to ``uns[key_added]``.
 
         The method follows edgeR and limma (Robinson, McCarthy and Smyth 2010; Ritchie et al. 2015;
@@ -3212,6 +3223,7 @@ class _Tools:
             sample_key: The ``obs`` column of the replicates.
             conditions: The conditions to compare (default: all but the reference).
             groups: The cell types to compare (default: all).
+            covariates: An ``obs`` column, or a list of them, to adjust for.
             min_cells: With ``sample_key``, the fewest cells a replicate needs in a cell type to take
                 part; without, the fewest cells each condition needs.
             key_added: Where in ``uns`` the results go.
@@ -3220,24 +3232,100 @@ class _Tools:
             A ``pandas.DataFrame`` with one row per cell type, condition and gene, most significant
             first: ``log2_fold_change``, the mean expression on each side, the share of cells expressing
             the gene on each side, ``t``, ``p_value`` and ``adj_p_value`` (Benjamini-Hochberg, within each
-            cell type and condition).
+            cell type and condition). With ``covariates``, ``log2_fold_change``, ``t`` and the p-values are
+            adjusted for them, while the means and shares are those of the data, unadjusted.
 
         Examples:
             ```python
             res = ps.tl.compare_conditions(adata, "condition", "control",
                                            groupby="cell_type", sample_key="donor")
             ps.pl.volcano(res, "CD14+ Monocytes")
+
+            adata.obs["batch"] = adata.obs["batch"].astype("category")
+            res = ps.tl.compare_conditions(adata, "condition", "control", groupby="cell_type",
+                                           sample_key="donor", covariates=["sex", "age", "batch"])
             ```
 
         See also:
-            ``ps.get.pseudobulk``, ``ps.pl.volcano``, ``ps.pl.fold_changes``.
+            ``ps.tl.compare_proportions``, ``ps.get.pseudobulk``, ``ps.pl.volcano``,
+            ``ps.pl.fold_changes``.
         """
         from polariseq._compare import compare_conditions as _compare_conditions
 
         adata = _Preprocessing._ensure_materialized(adata)
         return _compare_conditions(adata, condition_key, reference, groupby=groupby,
                                    sample_key=sample_key, conditions=conditions, groups=groups,
-                                   min_cells=min_cells, key_added=key_added)
+                                   covariates=covariates, min_cells=min_cells, key_added=key_added)
+
+    def compare_proportions(
+        self,
+        adata: AnnData | LazyAnnData,
+        condition_key: str,
+        reference: str,
+        groupby: str,
+        sample_key: str,
+        *,
+        conditions: list[str] | None = None,
+        covariates: str | list[str] | None = None,
+        transform: str = "logit",
+        key_added: str = "compare_proportions",
+    ) -> Any:
+        """Compare cell-type proportions between conditions, with replicates as the unit of evidence.
+
+        For each sample (one replicate, for example a donor, under one condition) the share of its
+        cells in each cell type is computed. Each cell type's transformed shares are then compared
+        between conditions with a linear model, and the variances of the cell types are moderated
+        together (empirical Bayes). A donor measured under several conditions is compared with itself.
+        Only ``obs`` is read, so the matrix is never loaded.
+
+        The steps are those of propeller (Phipson et al. 2022), with ordinary (not robust) empirical
+        Bayes. Each condition is tested against the reference, where propeller tests more than two
+        groups together (ANOVA). The results have not been compared with propeller's own package.
+        The proportions of a sample add up to one: when one cell type expands, the shares of the others
+        fall even if their numbers of cells do not.
+
+        Writes the table and the settings to ``uns[key_added]``, with whether the design was paired
+        (``paired``), the residual degrees of freedom (``df_residual``) and the degrees of freedom
+        borrowed from the other cell types (``df_prior``).
+
+        Args:
+            adata: The analysis, with the conditions, cell types and replicates in ``obs``.
+            condition_key: The ``obs`` column of the conditions.
+            reference: The condition the others are compared with.
+            groupby: The ``obs`` column of the cell types.
+            sample_key: The ``obs`` column of the replicates.
+            conditions: The conditions to compare (default: all but the reference).
+            covariates: An ``obs`` column, or a list of them, to adjust for, as in
+                ``compare_conditions``. Make integer batch codes categorical first.
+            transform: ``"logit"`` (the log of the odds, after adding 0.5 to every count) or ``"asin"``
+                (the arcsine of the square root of the share).
+            key_added: Where in ``uns`` the results go.
+
+        Returns:
+            A ``pandas.DataFrame`` with one row per cell type and condition, most significant first
+            within each condition: ``mean_proportion_reference`` and ``mean_proportion_condition`` (the
+            average share over the samples, unadjusted), ``proportion_ratio`` (the second over the
+            first), ``t``, ``p_value`` and ``adj_p_value`` (Benjamini-Hochberg, over the cell types of
+            each condition). The sign of ``t`` says whether the share rose or fell, at equal values of
+            the covariates.
+
+        Examples:
+            ```python
+            res = ps.tl.compare_proportions(adata, "condition", "control",
+                                            groupby="cell_type", sample_key="donor")
+            res[res.adj_p_value < 0.05]
+            ```
+
+        See also:
+            ``ps.tl.compare_conditions`` compares gene expression between conditions.
+            ``ps.pl.stacked_bar`` draws them (``groupby`` the replicates, ``color_by`` the
+            cell types).
+        """
+        from polariseq._compare import compare_proportions as _compare_proportions
+
+        return _compare_proportions(adata, condition_key, reference, groupby, sample_key,
+                                    conditions=conditions, covariates=covariates,
+                                    transform=transform, key_added=key_added)
 
     def score_genes(
         self,

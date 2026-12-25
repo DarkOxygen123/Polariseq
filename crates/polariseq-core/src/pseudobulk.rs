@@ -25,7 +25,11 @@
 //!
 //! Replicates measured under several conditions, such as one donor before and
 //! after treatment, are paired: the design blocks on them,
-//! `~ replicate + condition`. Otherwise the design is `~ condition`.
+//! `~ replicate + condition`. Otherwise the design is `~ condition`. Covariates
+//! of the samples, such as sex, age or batch, go before the condition:
+//! `~ covariates + condition` (see [`crate::design`]). The linear model and the
+//! moderated t also serve the test of cell-type proportions
+//! ([`crate::proportions`]), which moderates without a trend.
 //!
 //! # Agreement with edgeR and limma
 //!
@@ -55,6 +59,7 @@ use std::sync::Mutex;
 
 use rayon::prelude::*;
 
+use crate::design::{check_conditions, design, Covariate, FitError, RANK};
 use crate::rowblocks::RowBlocks;
 
 // ── pseudobulk sums ──────────────────────────────────────────────────────
@@ -705,6 +710,161 @@ fn fit_prior(s2: &[f64], d: f64, covariate: &[f64]) -> (Vec<f64>, f64) {
     }
 }
 
+/// [`fit_prior`] without a trend: one prior variance for all features. Fewer
+/// than three features carry no information on it, and nothing is moderated
+/// (`d0 = 0`). When there is no extra variation (`d0 = ∞`) the prior variance
+/// is the mean of the variances, as limma's is (with a trend it is the fitted
+/// `exp(E e)`). Where the median variance is zero, the floor is 10⁻⁵.
+/// Returns `(s0²`, d0)`; `s0²` is `None` when nothing is moderated.
+fn fit_constant_prior(s2: &[f64], d: f64) -> (Option<f64>, f64) {
+    let g = s2.len();
+    if g < 3 {
+        return (None, 0.0);
+    }
+    let mid = median(s2);
+    let floor = 1e-5 * if mid > 0.0 { mid } else { 1.0 };
+    let floored: Vec<f64> = s2.iter().map(|&v| v.max(floor)).collect();
+    let e: Vec<f64> = floored
+        .iter()
+        .map(|v| v.ln() + log_minus_digamma(d / 2.0))
+        .collect();
+    let mean_e = e.iter().sum::<f64>() / g as f64;
+    let spread = e.iter().map(|v| (v - mean_e) * (v - mean_e)).sum::<f64>() / (g - 1) as f64;
+    let extra = spread - trigamma(d / 2.0);
+    if extra > 0.0 {
+        let d0 = 2.0 * trigamma_inverse(extra);
+        (Some((mean_e - log_minus_digamma(d0 / 2.0)).exp()), d0)
+    } else {
+        (Some(floored.iter().sum::<f64>() / g as f64), f64::INFINITY)
+    }
+}
+
+/// The linear models of several features on one design.
+pub(crate) struct LinearFit {
+    /// Coefficients, per feature.
+    pub coefficients: Vec<Vec<f64>>,
+    /// Residual variance, per feature.
+    pub s2: Vec<f64>,
+    /// `sqrt(diag((X'X)⁻¹))`, per coefficient.
+    pub unscaled: Vec<f64>,
+    /// Residual degrees of freedom.
+    pub df: f64,
+}
+
+/// Least squares of every column of `values` (samples × `h` features,
+/// row-major) on the design's columns, fewer of them than samples. Returns
+/// `None` when the design is rank-deficient.
+pub(crate) fn linear_fit(columns: &[Vec<f64>], values: &[f64], h: usize) -> Option<LinearFit> {
+    let p = columns.len();
+    let n = columns[0].len();
+    let mut xtx = vec![0.0; p * p];
+    for i in 0..p {
+        for j in 0..p {
+            xtx[i * p + j] = (0..n).map(|k| columns[i][k] * columns[j][k]).sum();
+        }
+    }
+    let l = cholesky(&xtx, p)?;
+    let unscaled: Vec<f64> = chol_inverse_diag(&l, p).iter().map(|v| v.sqrt()).collect();
+    let df = (n - p) as f64;
+    let (coefficients, s2) = (0..h)
+        .into_par_iter()
+        .map(|j| {
+            let yj: Vec<f64> = (0..n).map(|i| values[i * h + j]).collect();
+            let xty: Vec<f64> = (0..p)
+                .map(|c| (0..n).map(|k| columns[c][k] * yj[k]).sum())
+                .collect();
+            let beta = chol_solve(&l, p, &xty);
+            let rss: f64 = (0..n)
+                .map(|k| {
+                    let fit: f64 = (0..p).map(|c| columns[c][k] * beta[c]).sum();
+                    (yj[k] - fit) * (yj[k] - fit)
+                })
+                .sum();
+            (beta, rss / df)
+        })
+        .unzip();
+    Some(LinearFit {
+        coefficients,
+        s2,
+        unscaled,
+        df,
+    })
+}
+
+/// The empirical Bayes moderation of a [`LinearFit`] (Smyth 2004).
+pub(crate) struct Moderation {
+    /// Posterior variance, per feature.
+    pub s2_post: Vec<f64>,
+    /// The prior's degrees of freedom.
+    pub df_prior: f64,
+    /// Degrees of freedom of the moderated t: `d + d0`, at most the pooled
+    /// residual degrees of freedom.
+    pub df_total: f64,
+}
+
+/// Moderate the residual variances, towards a trend in `covariate` (limma's
+/// `eBayes(trend = TRUE)`) or, without one, towards a single value.
+pub(crate) fn moderate(fit: &LinearFit, covariate: Option<&[f64]>) -> Moderation {
+    let (s2, df) = (&fit.s2, fit.df);
+    let h = s2.len();
+    let (s2_prior, df_prior) = match covariate {
+        Some(x) => fit_prior(s2, df, x),
+        None => match fit_constant_prior(s2, df) {
+            (Some(s0), d0) => (vec![s0; h], d0),
+            (None, d0) => (s2.clone(), d0),
+        },
+    };
+    let s2_post: Vec<f64> = if df_prior.is_finite() {
+        s2.iter()
+            .zip(&s2_prior)
+            .map(|(&v, &pr)| (df * v + df_prior * pr) / (df + df_prior))
+            .collect()
+    } else {
+        s2_prior
+    };
+    Moderation {
+        s2_post,
+        df_prior,
+        df_total: (df + df_prior).min(df * h as f64),
+    }
+}
+
+/// One coefficient tested in every feature.
+pub(crate) struct CoefficientTest {
+    pub coefficient: Vec<f64>,
+    /// Moderated t.
+    pub t: Vec<f64>,
+    /// Two-sided p-value.
+    pub p_value: Vec<f64>,
+    /// Benjamini-Hochberg adjusted p-value, over the features.
+    pub adj_p_value: Vec<f64>,
+}
+
+/// Test the design's column `column` with the moderated t.
+pub(crate) fn test_coefficient(
+    fit: &LinearFit,
+    moderation: &Moderation,
+    column: usize,
+) -> CoefficientTest {
+    let coefficient: Vec<f64> = fit.coefficients.iter().map(|b| b[column]).collect();
+    let t: Vec<f64> = coefficient
+        .iter()
+        .zip(&moderation.s2_post)
+        .map(|(b, v)| b / fit.unscaled[column] / v.sqrt())
+        .collect();
+    let p_value: Vec<f64> = t
+        .iter()
+        .map(|&tv| t_two_sided(tv, moderation.df_total))
+        .collect();
+    let adj_p_value = p_adjust_bh(&p_value);
+    CoefficientTest {
+        coefficient,
+        t,
+        p_value,
+        adj_p_value,
+    }
+}
+
 /// What one condition's comparison with the reference found, gene by gene
 /// over the genes tested.
 #[derive(Debug, Clone, Default)]
@@ -742,18 +902,25 @@ pub struct LimmaFit {
     pub df_prior: f64,
     /// TMM normalization factors, one per sample.
     pub norm_factors: Vec<f64>,
+    /// Covariates (indices) in the design.
+    pub covariates_used: Vec<usize>,
+    /// Covariates (indices) left out because they add nothing to the design.
+    pub covariates_left_out: Vec<usize>,
 }
 
 /// Test one cell type's pseudobulk samples: `y` is samples × genes
 /// (row-major) raw count sums, `condition[s]` and `replicate[s]` each
-/// sample's codes. See the module documentation for the steps.
+/// sample's codes, `covariates` their values per sample. See the module
+/// documentation for the steps.
 ///
 /// # Errors
 /// Returns why a fit is impossible: a condition or the reference without
-/// samples, no residual degrees of freedom, or no gene passing the filter.
+/// samples, no gene passing the filter, no residual degrees of freedom, or a
+/// condition confounded with the rest of the design.
 ///
 /// # Panics
-/// Panics if `y` is not `n × g`.
+/// Panics if `y` is not `n × g` or the other inputs do not have `n` samples.
+#[allow(clippy::too_many_arguments)] // the samples' description and options
 pub fn limma_trend(
     y: &[f64],
     n: usize,
@@ -761,22 +928,12 @@ pub fn limma_trend(
     condition: &[u32],
     reference: u32,
     replicate: &[u32],
+    covariates: &[Covariate],
     opts: &PseudobulkOptions,
-) -> Result<LimmaFit, String> {
+) -> Result<LimmaFit, FitError> {
     assert_eq!(y.len(), n * g, "samples × genes");
-    if !condition.contains(&reference) {
-        return Err("no sample of the reference condition".into());
-    }
-    let mut conds: Vec<u32> = condition
-        .iter()
-        .copied()
-        .filter(|&c| c != reference)
-        .collect();
-    conds.sort_unstable();
-    conds.dedup();
-    if conds.is_empty() {
-        return Err("no sample of a condition other than the reference".into());
-    }
+    assert_eq!(condition.len(), n, "one condition per sample");
+    check_conditions(condition, reference)?;
 
     // The expression filter on the condition groups, then library sizes of
     // the genes kept and TMM.
@@ -784,7 +941,9 @@ pub fn limma_trend(
     let genes: Vec<usize> = (0..g).filter(|&j| keep[j]).collect();
     let h = genes.len();
     if h < 3 {
-        return Err(format!("{h} genes pass the expression filter"));
+        return Err(FitError::Unfit(format!(
+            "{h} genes pass the expression filter"
+        )));
     }
     let yk: Vec<f64> = (0..n)
         .flat_map(|i| genes.iter().map(move |&j| y[i * g + j]))
@@ -806,104 +965,22 @@ pub fn limma_trend(
         })
         .collect();
 
-    // Design: intercept, replicates (when some replicate is measured under
-    // two conditions), conditions other than the reference.
-    let mut cond_of_rep: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
-    for (&r, &c) in replicate.iter().zip(condition) {
-        cond_of_rep.entry(r).or_default().push(c);
-    }
-    let paired = cond_of_rep.values().any(|cs| {
-        let mut cs = cs.clone();
-        cs.sort_unstable();
-        cs.dedup();
-        cs.len() > 1
-    });
-    let mut cols: Vec<Vec<f64>> = vec![vec![1.0; n]];
-    if paired {
-        for &r in cond_of_rep.keys().skip(1) {
-            cols.push(
-                replicate
-                    .iter()
-                    .map(|&x| f64::from(u8::from(x == r)))
-                    .collect(),
-            );
-        }
-    }
-    let first_cond = cols.len();
-    for &c in &conds {
-        cols.push(
-            condition
-                .iter()
-                .map(|&x| f64::from(u8::from(x == c)))
-                .collect(),
-        );
-    }
-    let p = cols.len();
-    if n <= p {
-        return Err(format!(
-            "{n} samples leave no residual degrees of freedom for {p} coefficients"
-        ));
-    }
-    let mut xtx = vec![0.0; p * p];
-    for i in 0..p {
-        for j in 0..p {
-            xtx[i * p + j] = (0..n).map(|k| cols[i][k] * cols[j][k]).sum();
-        }
-    }
-    let l = cholesky(&xtx, p).ok_or("the design is not of full rank")?;
-    let unscaled: Vec<f64> = chol_inverse_diag(&l, p).iter().map(|v| v.sqrt()).collect();
-    let df = (n - p) as f64;
-
-    // The linear model: coefficients and residual variance per gene.
-    let fits: Vec<(Vec<f64>, f64)> = (0..h)
-        .into_par_iter()
-        .map(|j| {
-            let yj: Vec<f64> = (0..n).map(|i| logcpm[i * h + j]).collect();
-            let xty: Vec<f64> = (0..p)
-                .map(|c| (0..n).map(|k| cols[c][k] * yj[k]).sum())
-                .collect();
-            let beta = chol_solve(&l, p, &xty);
-            let rss: f64 = (0..n)
-                .map(|k| {
-                    let fit: f64 = (0..p).map(|c| cols[c][k] * beta[c]).sum();
-                    (yj[k] - fit) * (yj[k] - fit)
-                })
-                .sum();
-            (beta, rss / df)
-        })
-        .collect();
-    let s2: Vec<f64> = fits.iter().map(|f| f.1).collect();
+    let design = design(condition, reference, replicate, covariates)?;
+    let fit =
+        linear_fit(&design.columns, &logcpm, h).ok_or_else(|| FitError::Unfit(RANK.into()))?;
     let amean: Vec<f64> = (0..h)
         .map(|j| (0..n).map(|i| logcpm[i * h + j]).sum::<f64>() / n as f64)
         .collect();
 
-    // Empirical Bayes: the prior variance follows mean expression; posterior
-    // variances, and the moderated t on d + d0 degrees of freedom (at most the
-    // pooled residual degrees of freedom), Smyth (2004).
-    let (s2_prior, df_prior) = fit_prior(&s2, df, &amean);
-    let s2_post: Vec<f64> = if df_prior.is_finite() {
-        s2.iter()
-            .zip(&s2_prior)
-            .map(|(&v, &pr)| (df * v + df_prior * pr) / (df + df_prior))
-            .collect()
-    } else {
-        s2_prior.clone()
-    };
-    let df_total = (df + df_prior).min(df * h as f64);
+    // Empirical Bayes: the prior variance follows mean expression.
+    let moderation = moderate(&fit, Some(&amean));
 
-    let comparisons = conds
+    let comparisons = design
+        .conditions
         .iter()
         .enumerate()
         .map(|(k, &c)| {
-            let col = first_cond + k;
-            let log_fc: Vec<f64> = fits.iter().map(|f| f.0[col]).collect();
-            let t: Vec<f64> = log_fc
-                .iter()
-                .zip(&s2_post)
-                .map(|(b, v)| b / unscaled[col] / v.sqrt())
-                .collect();
-            let p_value: Vec<f64> = t.iter().map(|&tv| t_two_sided(tv, df_total)).collect();
-            let adj_p_value = p_adjust_bh(&p_value);
+            let test = test_coefficient(&fit, &moderation, design.first_condition + k);
             let mean_of = |code: u32| -> Vec<f64> {
                 let rows: Vec<usize> = (0..n).filter(|&i| condition[i] == code).collect();
                 (0..h)
@@ -915,22 +992,24 @@ pub fn limma_trend(
             Comparison {
                 condition: c,
                 genes: genes.iter().map(|&j| j as u32).collect(),
-                log_fc,
+                log_fc: test.coefficient,
                 ave_expr: amean.clone(),
                 mean_reference: mean_of(reference),
                 mean_condition: mean_of(c),
-                t,
-                p_value,
-                adj_p_value,
+                t: test.t,
+                p_value: test.p_value,
+                adj_p_value: test.adj_p_value,
             }
         })
         .collect();
     Ok(LimmaFit {
         comparisons,
-        paired,
-        df_residual: df,
-        df_prior,
+        paired: design.paired,
+        df_residual: fit.df,
+        df_prior: moderation.df_prior,
         norm_factors: nf,
+        covariates_used: design.used,
+        covariates_left_out: design.left_out,
     })
 }
 

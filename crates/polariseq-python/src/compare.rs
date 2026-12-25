@@ -7,8 +7,10 @@
 //! Each cell type is then tested in parallel, and only the result table comes
 //! back to Python; the sums cross only when asked for (`pseudobulk_sums`).
 
-use numpy::{IntoPyArray, PyArrayMethods, PyReadonlyArray1};
+use numpy::{IntoPyArray, PyArrayMethods, PyReadonlyArray1, PyReadonlyArray2};
+use polariseq_core::design::Covariate;
 use polariseq_core::preprocess::cluster_stats_blocks;
+use polariseq_core::proportions::Transform;
 use polariseq_core::pseudobulk::{
     limma_trend, unit_sums_blocks, welch_compare, CellStats, PseudobulkOptions, UnitSums,
 };
@@ -184,6 +186,31 @@ struct GroupInfo {
     df_residual: f64,
     df_prior: f64,
     note: Option<String>,
+    covariates_used: Vec<usize>,
+    covariates_left_out: Vec<usize>,
+}
+
+/// Covariates as they cross from Python: each a name and its columns.
+type Covariates = Vec<(String, Vec<Vec<f64>>)>;
+
+/// The covariates, each column with one value per sample (or unit).
+fn covariates_of(covariates: Option<Covariates>, n: usize) -> PyResult<Vec<Covariate>> {
+    covariates
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(name, columns)| {
+            if columns.iter().any(|c| c.len() != n) {
+                return Err(PyValueError::new_err(format!(
+                    "covariate '{name}' needs {n} values per column"
+                )));
+            }
+            Ok(Covariate { name, columns })
+        })
+        .collect()
+}
+
+fn names_of(covariates: &[Covariate], which: &[usize]) -> Vec<String> {
+    which.iter().map(|&i| covariates[i].name.clone()).collect()
 }
 
 /// Pseudobulk comparison of conditions within each cell type: sums per unit,
@@ -191,10 +218,13 @@ struct GroupInfo {
 /// `unit_condition` and `unit_replicate` describe each unit; units with fewer
 /// than `min_cells` cells take no part. Returns the result rows (one per
 /// cell type, condition and gene tested) and one summary per cell type.
+/// `covariates` are `(name, columns)` with one value per unit;
+/// `condition_names` and `replicate_name` are used in the notes.
 #[pyfunction]
 #[pyo3(signature = (source, unit, n_units, unit_group, unit_condition, unit_replicate, reference,
     *, min_cells=10, cols=None, gene_maps=None, n_cols=None, block_rows=16_384, min_count=10.0,
-    min_total_count=15.0, large_n=10.0, min_prop=0.7, prior_count=3.0))]
+    min_total_count=15.0, large_n=10.0, min_prop=0.7, prior_count=3.0, covariates=None,
+    condition_names=Vec::new(), replicate_name=String::from("replicate")))]
 #[allow(clippy::too_many_arguments)]
 pub fn compare_pseudobulk<'py>(
     py: Python<'py>,
@@ -215,6 +245,9 @@ pub fn compare_pseudobulk<'py>(
     large_n: f64,
     min_prop: f64,
     prior_count: f64,
+    covariates: Option<Covariates>,
+    condition_names: Vec<String>,
+    replicate_name: String,
 ) -> PyResult<(Bound<'py, PyDict>, Bound<'py, PyList>)> {
     let unit = unit.as_slice()?;
     let (ug, uc, ur) = (
@@ -227,6 +260,7 @@ pub fn compare_pseudobulk<'py>(
             "one group, condition and replicate per unit",
         ));
     }
+    let covariates = covariates_of(covariates, n_units)?;
     let mut s = sums_of(py, source, unit, n_units, gene_maps, n_cols, block_rows)?;
     if let Some(c) = cols {
         s = select_cols(s, c.as_slice()?);
@@ -256,6 +290,8 @@ pub fn compare_pseudobulk<'py>(
                     df_residual: f64::NAN,
                     df_prior: f64::NAN,
                     note: None,
+                    covariates_used: Vec::new(),
+                    covariates_left_out: Vec::new(),
                 };
                 let y: Vec<f64> = units
                     .iter()
@@ -264,9 +300,24 @@ pub fn compare_pseudobulk<'py>(
                 let cond: Vec<u32> = units.iter().map(|&u| uc[u]).collect();
                 let rep: Vec<u32> = units.iter().map(|&u| ur[u]).collect();
                 let mut rows = Rows::default();
-                match limma_trend(&y, units.len(), g, &cond, reference, &rep, &opts) {
-                    Err(e) => info.note = Some(e),
+                let of_units: Vec<Covariate> = covariates
+                    .iter()
+                    .map(|c| Covariate {
+                        name: c.name.clone(),
+                        columns: c
+                            .columns
+                            .iter()
+                            .map(|v| units.iter().map(|&u| v[u]).collect())
+                            .collect(),
+                    })
+                    .collect();
+                match limma_trend(&y, units.len(), g, &cond, reference, &rep, &of_units, &opts) {
+                    Err(e) => {
+                        info.note = Some(e.explain(&of_units, &replicate_name, &condition_names));
+                    }
                     Ok(fit) => {
+                        info.covariates_used = fit.covariates_used;
+                        info.covariates_left_out = fit.covariates_left_out;
                         info.paired = fit.paired;
                         info.df_residual = fit.df_residual;
                         info.df_prior = fit.df_prior;
@@ -320,9 +371,100 @@ pub fn compare_pseudobulk<'py>(
         d.set_item("df_residual", info.df_residual)?;
         d.set_item("df_prior", info.df_prior)?;
         d.set_item("note", info.note)?;
+        d.set_item(
+            "covariates_used",
+            names_of(&covariates, &info.covariates_used),
+        )?;
+        d.set_item(
+            "covariates_left_out",
+            names_of(&covariates, &info.covariates_left_out),
+        )?;
         infos.append(d)?;
     }
     Ok((all.into_dict(py)?, infos))
+}
+
+/// Comparison of cell-type proportions between conditions. `counts` is samples
+/// × cell types; `condition` and `replicate` describe each sample and
+/// `covariates` are `(name, columns)` with one value per sample. Returns the
+/// fit and, per condition other than the reference, one value per cell type.
+#[pyfunction]
+#[pyo3(signature = (counts, condition, replicate, reference, *, covariates=None,
+    condition_names=Vec::new(), replicate_name=String::from("replicate"),
+    transform="logit"))]
+#[allow(clippy::too_many_arguments)]
+pub fn compare_proportions<'py>(
+    py: Python<'py>,
+    counts: PyReadonlyArray2<'py, f64>,
+    condition: PyReadonlyArray1<'py, u32>,
+    replicate: PyReadonlyArray1<'py, u32>,
+    reference: u32,
+    covariates: Option<Covariates>,
+    condition_names: Vec<String>,
+    replicate_name: String,
+    transform: &str,
+) -> PyResult<Bound<'py, PyDict>> {
+    let transform = match transform {
+        "logit" => Transform::Logit,
+        "asin" => Transform::Asin,
+        other => {
+            return Err(PyValueError::new_err(format!(
+                "transform is 'logit' or 'asin', not '{other}'"
+            )))
+        }
+    };
+    let view = counts.as_array();
+    let (n, k) = view.dim();
+    let counts: Vec<f64> = view.iter().copied().collect();
+    let (condition, replicate) = (condition.as_slice()?, replicate.as_slice()?);
+    if condition.len() != n || replicate.len() != n {
+        return Err(PyValueError::new_err(
+            "one condition and replicate per sample",
+        ));
+    }
+    let covariates = covariates_of(covariates, n)?;
+    let fit = py
+        .detach(|| {
+            polariseq_core::proportions::compare_proportions(
+                &counts,
+                n,
+                k,
+                condition,
+                reference,
+                replicate,
+                &covariates,
+                transform,
+            )
+        })
+        .map_err(|e| {
+            PyValueError::new_err(e.explain(&covariates, &replicate_name, &condition_names))
+        })?;
+    let d = PyDict::new(py);
+    d.set_item("paired", fit.paired)?;
+    d.set_item("df_residual", fit.df_residual)?;
+    d.set_item("df_prior", fit.df_prior)?;
+    d.set_item(
+        "covariates_used",
+        names_of(&covariates, &fit.covariates_used),
+    )?;
+    d.set_item(
+        "covariates_left_out",
+        names_of(&covariates, &fit.covariates_left_out),
+    )?;
+    let comparisons = PyList::empty(py);
+    for c in fit.comparisons {
+        let one = PyDict::new(py);
+        one.set_item("condition", c.condition)?;
+        one.set_item("mean_reference", c.mean_reference.into_pyarray(py))?;
+        one.set_item("mean_condition", c.mean_condition.into_pyarray(py))?;
+        one.set_item("coefficient", c.coefficient.into_pyarray(py))?;
+        one.set_item("t", c.t.into_pyarray(py))?;
+        one.set_item("p_value", c.p_value.into_pyarray(py))?;
+        one.set_item("adj_p_value", c.adj_p_value.into_pyarray(py))?;
+        comparisons.append(one)?;
+    }
+    d.set_item("comparisons", comparisons)?;
+    Ok(d)
 }
 
 /// Mean of the current matrix per group of cells: `n_groups x genes`, row-major

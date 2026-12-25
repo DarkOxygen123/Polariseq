@@ -58,6 +58,7 @@
 //! | marker genes | [`de`] |
 //! | cell type scores | [`annotate`] |
 //! | conditions with donors as replicates | [`pseudobulk`] |
+//! | cell-type proportions between conditions | [`proportions`] |
 //! | trajectories | [`trajectory`] (PAGA, pseudotime) |
 //! | matrices larger than memory | [`rowblocks`], [`store`], [`file_matrix`] |
 //!
@@ -101,6 +102,7 @@ pub mod backend;
 pub mod clustering;
 pub mod compressed;
 pub mod de;
+pub mod design;
 pub mod disk_matrix;
 pub mod doublets;
 pub mod file_matrix;
@@ -117,6 +119,7 @@ pub mod neighbors;
 pub mod nndescent;
 pub mod pca;
 pub mod preprocess;
+pub mod proportions;
 pub mod pseudobulk;
 pub mod rowblocks;
 pub mod rsvd;

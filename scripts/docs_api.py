@@ -49,7 +49,7 @@ NAMESPACES = [
         ("Markers and cell types", ["rank_genes_groups", "score_genes", "auto_annotate",
                                     "annotate"]),
         ("Trajectories", ["paga", "dpt"]),
-        ("Comparisons", ["compare_conditions", "compare_analyses"]),
+        ("Comparisons", ["compare_conditions", "compare_proportions", "compare_analyses"]),
     ]),
     ("get", "ps.get", "Tables taken out of an analysis.", "_Get", "ps.get.", [
         ("Tables", ["markers", "pseudobulk"]),
