@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Seurat v3 gene selection.** `ps.pp.highly_variable_genes(flavor="seurat_v3")` ranks genes from the raw
+  counts by Seurat v3's normalized variance, in memory or out of core, before or after normalization.
+  `batch_key` ranks each sample on its own curve and combines the ranks; `flavor="seurat_v3_paper"`
+  combines them as the paper does. The LOESS curve is computed the way scikit-misc computes it, and batch
+  means are taken the way Scanpy takes them, so every gene's score matches Scanpy 1.12.3 within 10⁻¹²
+  relative and the selected genes are the same; only genes with tied scores can swap rank by one place.
+  Scanpy needs scikit-misc for this flavor; polariseq does not.
+
 - **Wilcoxon markers, and markers against one cluster out of core.** `ps.tl.rank_genes_groups` takes
   `method="wilcoxon"` (with `tie_correct`) beside the t-test, in memory or out of core; on a matrix that
   stays on disk the nonzero values are streamed a run of genes at a time under a fixed memory budget.

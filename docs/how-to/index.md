@@ -13,6 +13,7 @@ in [Getting started](../QUICKSTART.md).
 
 - [Remove low-quality cells](quality-control.md)
 - [Remove doublets](doublets.md)
+- [Choose variable genes from raw counts](variable-genes.md)
 - [Correct for batches](batches.md)
 
 **Biology**
