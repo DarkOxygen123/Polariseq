@@ -9,7 +9,7 @@ this implementation computes it. Code adapted from other projects is credited, w
 [Paris](#paris-hierarchy) · [UMAP](#umap) · [UMAP initialization](#multilevel-spectral-umap-initialization) ·
 [Scrublet](#scrublet) · [Marker genes](#marker-genes) · [Gene scores](#gene-scores) ·
 [Cell types](#cell-type-annotation) · [Pseudobulk](#pseudobulk-testing) · [Bulk RNA-seq](#bulk-rna-seq-testing) · [PAGA](#cluster-graph) ·
-[Pseudotime](#pseudotime) · [Comparing analyses](#comparing-analyses) · [References](#references)
+[Diffusion map and pseudotime](#diffusion-map-and-pseudotime) · [Comparing analyses](#comparing-analyses) · [References](#references)
 
 ## Optimizations
 
@@ -384,21 +384,57 @@ Python: [`ps.tl.compare_proportions`](api/tl/compare_proportions.md) · Rust: <a
 
 ### Cluster graph
 
-*After PAGA (Wolf et al. 2019).*
+*PAGA, version 1.2 (Wolf et al. 2019).*
 
-`ps.tl.paga` connects two clusters by the number of neighbor-graph edges between them, counted in both
-directions, divided by the number of cells in the two. PAGA's own measure compares those edges with the
-number expected by chance.
+`ps.tl.paga` compares the edges between two groups of cells with the number expected if edges fell at
+random. It takes the directed kNN graph (`obsp['distances']`, where only which cells are neighbors
+matters). With n cells, n_i of them in group i and e_i edges leaving group i, the connectivity of i and j
+is the number of edges between them, in either direction, over (e_i n_j + e_j n_i)/(n - 1), and at most 1.
+`connectivities_tree` is the spanning forest of the largest connectivities, the minimum spanning tree of
+their inverses, with each edge stored once. These are Scanpy's definitions.
 
-Python: [`ps.tl.paga`](api/tl/paga.md) · Rust: <a href="../rust/api/polariseq_core/trajectory/"><code>polariseq_core::trajectory</code></a>
+`ps.tl.cluster_connectivity` is the simpler measure that was called `paga` here before: the edges between
+two clusters, in both directions, over the number of cells in the two. It does not correct for chance.
 
-### Pseudotime
+Python: [`ps.tl.paga`](api/tl/paga.md), [`ps.tl.cluster_connectivity`](api/tl/cluster_connectivity.md) ·
+Rust: <a href="../rust/api/polariseq_core/trajectory/"><code>polariseq_core::trajectory</code></a>
 
-`ps.tl.dpt` gives each cell its shortest-path distance from a root cell over the neighbor graph, with the
-neighbor distances as edge lengths, scaled so the farthest cell reached is at 1. It is a graph distance;
-diffusion pseudotime (Haghverdi et al. 2016) is a different measure.
+### Diffusion map and pseudotime
 
-Python: [`ps.tl.dpt`](api/tl/dpt.md) · Rust: <a href="../rust/api/polariseq_core/trajectory/"><code>polariseq_core::trajectory</code></a>
+*Diffusion maps (Coifman & Lafon 2006) and diffusion pseudotime (Haghverdi et al. 2016), as Scanpy 1.12
+computes them.*
+
+`ps.tl.diffmap` builds a transition matrix from the connectivities K. With d_i the row sums of K,
+K'_ij = K_ij/(d_i d_j) reduces the effect of sampling density. With z_i the row sums of K', the matrix is
+T_ij = K'_ij/sqrt(z_i z_j). The components are the eigenvectors of T with the eigenvalues of largest
+magnitude, listed in decreasing order.
+
+- Each connected component of the graph has one stationary eigenvector, with eigenvalue 1. It is known
+  exactly, so it is written down and removed before the solver runs.
+- The other eigenpairs come from a thick-restart Lanczos method with full reorthogonalization in double
+  precision, without forming T. It works on one connected component at a time, and components of at most
+  128 cells are solved densely. Memory grows linearly with the number of cells.
+- The entry of largest magnitude of each eigenvector is positive. The result does not depend on the number
+  of threads. If the solver does not converge, it raises an error.
+
+`ps.tl.dpt` measures the distance from the root cell to every cell in the first `n_dcs` components. Each
+component is weighted by λ/(1 - λ), where λ is its eigenvalue, except that components with λ of 0.9994 or
+more are not weighted. The distances are divided by the largest finite one. Cells outside the root's
+connected component are `inf`. No branches are detected.
+
+**The 0.9994 rule.** It is Scanpy's rule for recognizing the stationary components, and it is kept so that
+both give the same numbers. A long, thin trajectory in many cells can have other eigenvalues above 0.9994.
+Those components then count for little, although they carry the order along the trajectory. On a generated
+noisy curve the rank correlation with the true order was 0.12 at 700 cells and 0.15 at 3,000 cells, in
+Polariseq and in Scanpy alike. `ps.tl.dpt` warns when the rule applies to a component that is not
+stationary.
+
+Python: [`ps.tl.diffmap`](api/tl/diffmap.md), [`ps.tl.dpt`](api/tl/dpt.md) · Rust:
+<a href="../rust/api/polariseq_core/trajectory/"><code>polariseq_core::trajectory</code></a>
+
+`ps.tl.graph_pseudotime` is a different measure, which was called `dpt` here before. It gives each cell its
+shortest-path distance from the root over the neighbor graph, with the neighbor distances as edge lengths,
+scaled so the farthest cell reached is at 1. See [`ps.tl.graph_pseudotime`](api/tl/graph_pseudotime.md).
 
 ### Comparing analyses
 
@@ -428,6 +464,7 @@ Python: [`ps.tl.compare_analyses`](api/tl/compare_analyses.md)
   74, 829–836 (1979).
 - Cleveland, W. S., Grosse, E. & Shyu, W. M. Local regression models. In *Statistical Models in S*
   (eds Chambers, J. M. & Hastie, T. J.) ch. 8, 309–376 (Wadsworth & Brooks/Cole, 1992).
+- Coifman, R. R. & Lafon, S. Diffusion maps. *Appl. Comput. Harmon. Anal.* 21, 5–30 (2006).
 - Dhapola, P. et al. Scarf enables a highly memory-efficient analysis of large-scale single-cell genomics
   data. *Nat. Commun.* 13, 4616 (2022).
 - Dong, W., Moses, C. & Li, K. Efficient k-nearest neighbor graph construction for generic similarity

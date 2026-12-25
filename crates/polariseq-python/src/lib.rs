@@ -42,6 +42,7 @@ mod enrichment;
 mod frame;
 mod hvg;
 mod sparse;
+mod trajectory;
 mod writer;
 
 use numpy::{
@@ -1456,58 +1457,6 @@ fn rank_genes_groups_file<'py>(
     de_result_dict(py, &result)
 }
 
-/// Diffusion pseudotime via Dijkstra from root cell.
-#[pyfunction]
-fn pseudotime_dijkstra<'py>(
-    py: Python<'py>,
-    indptr: PyReadonlyArray1<'py, u32>,
-    indices: PyReadonlyArray1<'py, u32>,
-    data: PyReadonlyArray1<'py, f32>,
-    n_obs: usize,
-    root: usize,
-) -> PyResult<Bound<'py, PyDict>> {
-    let graph = polariseq_core::backend::NeighborGraph {
-        indptr: indptr.as_slice()?.to_vec(),
-        indices: indices.as_slice()?.to_vec(),
-        data: data.as_slice()?.to_vec(),
-        n_obs,
-    };
-    let result = polariseq_core::trajectory::pseudotime(&graph, root)
-        .map_err(|e| PyRuntimeError::new_err(format!("pseudotime failed: {e}")))?;
-    let dict = PyDict::new(py);
-    dict.set_item("pseudotime", result.pseudotime.into_pyarray(py))?;
-    dict.set_item("root", result.root)?;
-    dict.set_item("n_reachable", result.n_reachable)?;
-    Ok(dict)
-}
-
-/// PAGA connectivities between clusters.
-#[pyfunction]
-fn paga_connectivities<'py>(
-    py: Python<'py>,
-    indptr: PyReadonlyArray1<'py, u32>,
-    indices: PyReadonlyArray1<'py, u32>,
-    data: PyReadonlyArray1<'py, f32>,
-    n_obs: usize,
-    labels: PyReadonlyArray1<'py, u32>,
-    n_clusters: usize,
-) -> PyResult<Bound<'py, PyDict>> {
-    let graph = polariseq_core::backend::NeighborGraph {
-        indptr: indptr.as_slice()?.to_vec(),
-        indices: indices.as_slice()?.to_vec(),
-        data: data.as_slice()?.to_vec(),
-        n_obs,
-    };
-    let labels_vec: Vec<u32> = labels.as_slice()?.to_vec();
-    let result = polariseq_core::trajectory::paga(&graph, &labels_vec, n_clusters)
-        .map_err(|e| PyRuntimeError::new_err(format!("paga failed: {e}")))?;
-    let dict = PyDict::new(py);
-    dict.set_item("connectivities", result.connectivities.into_pyarray(py))?;
-    dict.set_item("n_clusters", result.n_clusters)?;
-    dict.set_item("cluster_sizes", result.cluster_sizes)?;
-    Ok(dict)
-}
-
 /// Streaming cluster means: per-gene per-cluster expression WITHOUT loading
 /// the full matrix. Memory: O(n_genes × n_clusters) + O(chunk).
 #[pyfunction]
@@ -1640,8 +1589,11 @@ fn _polariseq(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(integrate_datasets, m)?)?;
     m.add_function(wrap_pyfunction!(rank_genes_groups, m)?)?;
     m.add_function(wrap_pyfunction!(rank_genes_groups_file, m)?)?;
-    m.add_function(wrap_pyfunction!(pseudotime_dijkstra, m)?)?;
-    m.add_function(wrap_pyfunction!(paga_connectivities, m)?)?;
+    m.add_function(wrap_pyfunction!(trajectory::diffusion_map, m)?)?;
+    m.add_function(wrap_pyfunction!(trajectory::diffusion_pseudotime, m)?)?;
+    m.add_function(wrap_pyfunction!(trajectory::paga, m)?)?;
+    m.add_function(wrap_pyfunction!(trajectory::graph_pseudotime, m)?)?;
+    m.add_function(wrap_pyfunction!(trajectory::cluster_connectivity, m)?)?;
     m.add_function(wrap_pyfunction!(streaming_cluster_means, m)?)?;
     m.add_function(wrap_pyfunction!(paris_dendrogram, m)?)?;
     m.add_function(wrap_pyfunction!(dendrogram_cut_straight, m)?)?;

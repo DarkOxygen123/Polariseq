@@ -30,7 +30,7 @@ their packages carry.
 | Scarf | BSD-3-Clause | `hierarchy.rs` |
 | umap-learn | BSD-3-Clause | `umap.rs` |
 | PyNNDescent | BSD-2-Clause | `nndescent.rs` |
-| Scanpy | BSD-3-Clause | `preprocess.rs`, `pca.rs`, `de.rs`, `umap.rs`, `python/polariseq` |
+| Scanpy | BSD-3-Clause | `preprocess.rs`, `pca.rs`, `de.rs`, `umap.rs`, `trajectory.rs`, `python/polariseq` |
 | CWTS networkanalysis | MIT | `leiden.rs` |
 | harmony-pytorch | BSD-3-Clause | `harmony.rs` |
 | Cell Marker Accordion | MIT | `annotate.rs`, `python/polariseq/_annotate.py` |
@@ -129,9 +129,11 @@ Polariseq gives Scanpy's results for Scanpy's standard steps, and follows its
 code where the answer depends on it: quality-control metrics, total-count
 normalisation and the `flavor="seurat"` selection of highly variable genes
 (`preprocess.rs`), the conventions of `pp.pca` and `pp.scale` (`pca.rs`),
-the connectivities of `pp.neighbors` (`umap.rs`), and the t-test of
+the connectivities of `pp.neighbors` (`umap.rs`), the t-test of
 `tl.rank_genes_groups` with its fold changes (`de.rs` and
-`python/polariseq/__init__.py`). The Python package stores results in the
+`python/polariseq/__init__.py`), the transition matrix of `tl.diffmap`, the
+pseudotime rule of `tl.dpt` with its 0.9994 threshold, and the connectivities
+and tree of `tl.paga` (`trajectory.rs`). The Python package stores results in the
 places Scanpy uses, so that Scanpy's tools and plots read them.
 
 ### CWTS networkanalysis

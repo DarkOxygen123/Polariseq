@@ -24,7 +24,7 @@ from typing import Any
 
 import numpy as np
 
-from polariseq import _results
+from polariseq import _results, _trajectory
 from polariseq._frame import as_column as _as_column
 from polariseq._frame import concat_frames as _concat_frames
 from polariseq._frame import labels_column as _labels_column
@@ -544,7 +544,8 @@ def _export_parts(adata: Any) -> tuple[Any, Any, Any, dict, dict, dict]:
         clusterings.add((leiden.get("params") or {}).get("key_added", "leiden"))
     clusterings |= {k for k, v in adata.uns.items() if isinstance(v, dict) and "dendrogram" in v}
     for k in clusterings:
-        if k in obs and np.issubdtype(obs[k].dtype, np.integer):
+        # A column that is already categorical (an extension dtype) stays as it is.
+        if k in obs and isinstance(obs[k].dtype, np.dtype) and np.issubdtype(obs[k].dtype, np.integer):
             v = obs[k].to_numpy()
             obs[k] = pd.Categorical(v.astype(str), categories=[str(c) for c in np.unique(v)])
     nb = adata.uns.get("neighbors")
@@ -557,6 +558,9 @@ def _export_parts(adata: Any) -> tuple[Any, Any, Any, dict, dict, dict]:
         if "distances" in obsp:
             scanpy_nb["distances_key"] = "distances"
         uns["neighbors"] = scanpy_nb
+    paga = adata.uns.get("paga")
+    if isinstance(paga, dict) and "connectivities_tree" in paga:
+        _trajectory.export_groups(obs, paga)
     return x, obs, var, obsm, obsp, uns
 
 
@@ -3805,26 +3809,83 @@ class _Tools:
         if key_added in adata.obs:
             stored["n_clusters"] = int(np.asarray(adata.obs[key_added]).max()) + 1
 
-    def dpt(
+    def diffmap(
         self,
         adata: AnnData,
-        root: int = 0,
+        n_comps: int = 15,
+        seed: int = 0,
     ) -> None:
-        """Pseudotime from a root cell: each cell's shortest-path distance from it.
+        """Diffusion map of the neighbor graph (Coifman & Lafon 2006).
 
-        The paths run over the neighbor graph of ``pp.neighbors``, with its
-        distances as edge lengths and every edge usable in both directions. The
-        distances are divided by the largest, so the root is at 0 and the
-        farthest cell it reaches at 1; cells it cannot reach get ``inf``. This
-        is a graph distance; diffusion pseudotime (Haghverdi et al. 2016) is a
-        different measure.
+        The graph is ``obsp['connectivities']`` of ``pp.neighbors``. It is
+        corrected for the density of the cells and made into a symmetric
+        transition matrix, as Scanpy's ``diffmap`` does. The components are
+        that matrix's eigenvectors of largest absolute eigenvalue, listed by
+        decreasing eigenvalue.
 
-        Writes ``obs['dpt_pseudotime']``, and ``uns['dpt']`` with the root and
-        the number of cells reached.
+        Each connected component of the graph has one eigenvalue 1, whose
+        eigenvector is not a direction of change: the first column, or the first
+        few when the graph is disconnected. Plots usually start from the next
+        one.
+
+        Writes ``obsm['X_diffmap']`` (cells by ``n_comps``, float32),
+        ``uns['diffmap_evals']`` and ``uns['diffmap']``, the settings and a
+        fingerprint of the graph used. Each eigenvector's entry of largest
+        absolute value is positive, so signs can differ from Scanpy's. The
+        result does not depend on the number of threads.
 
         Args:
             adata: The analysis, after ``pp.neighbors``.
-            root: Position of the root cell.
+            n_comps: Number of components, at least 2 and fewer than the cells.
+            seed: Seed of the eigensolver's start vector.
+
+        Raises:
+            ValueError: If a cell has no neighbor, or ``n_comps`` does not fit.
+            RuntimeError: If the eigensolver does not converge.
+
+        Examples:
+            ```python
+            ps.tl.diffmap(adata)
+            adata.obsm["X_diffmap"][:, 1:3]
+            ```
+
+        See also:
+            ``ps.tl.dpt``, ``ps.pp.neighbors``.
+        """
+        _trajectory.diffmap(adata, n_comps=n_comps, seed=seed)
+
+    def dpt(
+        self,
+        adata: AnnData,
+        root: int | str | None = None,
+        n_dcs: int = 10,
+    ) -> None:
+        """Diffusion pseudotime from a root cell (Haghverdi et al. 2016).
+
+        The distance of each cell from the root over the first ``n_dcs``
+        components of ``tl.diffmap``, divided by the largest, as Scanpy's
+        ``dpt`` computes it. Components with eigenvalue below 0.9994 are
+        weighted by ``eval / (1 - eval)``; the others are taken as they are.
+        No branches are detected: this gives one pseudotime, not a split of the
+        cells into trajectories.
+
+        Cells in another connected component of the graph than the root get
+        ``inf``, with a warning. Runs ``diffmap`` first when there is none, and
+        again, with a warning, when the neighbor graph has changed since.
+
+        Writes ``obs['dpt_pseudotime']``, ``uns['iroot']`` (the root's
+        position) and ``uns['dpt']``.
+
+        Args:
+            adata: The analysis, after ``pp.neighbors``.
+            root: The root cell, as a position or a name in ``obs_names``.
+                ``None`` uses ``uns['iroot']``. It is a position: after taking a
+                subset of the cells, give ``root`` again.
+            n_dcs: Diffusion components to use, at least 2.
+
+        Raises:
+            ValueError: If no root is given and ``uns['iroot']`` is not set, or
+                the components used do not vary around the root.
 
         Examples:
             ```python
@@ -3833,43 +3894,92 @@ class _Tools:
             ```
 
         See also:
-            ``ps.tl.paga``.
+            ``ps.tl.diffmap``, ``ps.tl.graph_pseudotime``.
         """
-        from polariseq import _checks
-
-        _checks.result(adata, "distances", what="dpt", where="obsp", made_by="ps.pp.neighbors")
-        if not 0 <= int(root) < adata.n_obs:
-            raise ValueError(f"dpt: root={root} is not a cell; give a position from 0 to "
-                             f"{adata.n_obs - 1:,}")
-
-        from polariseq._polariseq import pseudotime_dijkstra as _dpt
-        dist = adata.obsp["distances"]
-        result = _dpt(
-            dist.indptr.astype(np.uint32),
-            dist.indices.astype(np.uint32),
-            dist.data.astype(np.float32),
-            adata.n_obs,
-            root,
-        )
-        adata.obs["dpt_pseudotime"] = np.asarray(result["pseudotime"], dtype=np.float32)
-        _derived(adata, "dpt_pseudotime")
-        adata.uns["dpt"] = {"root": root, "n_reachable": result["n_reachable"]}
+        _trajectory.dpt(adata, root=root, n_dcs=n_dcs)
 
     def paga(
         self,
         adata: AnnData,
         groupby: str = "leiden",
     ) -> None:
-        """A graph between clusters: how strongly the neighbor graph links each pair.
+        """PAGA: which groups of cells are connected (Wolf et al. 2019).
 
-        For two clusters, the connectivity is the number of neighbor-graph edges
-        between them, counted in both directions, divided by the number of cells
-        in the two; the diagonal is 1. PAGA (Wolf et al. 2019) measures it
-        differently, comparing the edges between two clusters with the number
-        expected by chance.
+        For two groups, the edges of the k-nearest-neighbor graph between them
+        are compared with the number expected if edges fell at random. The
+        connectivity is that ratio, at most 1. The tree keeps, for each
+        connected set of groups, the links of largest connectivity that join
+        it without a loop. This is PAGA's v1.2 model, Scanpy's default.
 
-        Writes ``uns['paga']``: ``connectivities`` (clusters by clusters),
-        ``cluster_sizes`` and ``groupby``.
+        Writes ``uns['paga']``: ``connectivities`` and ``connectivities_tree``
+        (sparse, groups by groups), ``groups`` and ``groupby`` (the column) and
+        ``cluster_sizes``; and ``uns[f'{groupby}_sizes']``, which Scanpy's plot
+        reads. Text values are ordered as Scanpy orders them, numbers in
+        numeric order, and a categorical column keeps its categories.
+
+        Args:
+            adata: The analysis, after ``pp.neighbors``.
+            groupby: A column of ``obs`` holding categories, names or numbers.
+
+        Raises:
+            ValueError: If the column has missing values or fractions.
+
+        Examples:
+            ```python
+            ps.tl.paga(adata, groupby="leiden")
+            adata.uns["paga"]["connectivities"].toarray()
+            ```
+
+        See also:
+            ``ps.tl.cluster_connectivity``, ``ps.tl.leiden``.
+        """
+        _trajectory.paga(adata, groupby=groupby)
+
+    def graph_pseudotime(
+        self,
+        adata: AnnData,
+        root: int | str,
+    ) -> None:
+        """Each cell's shortest-path distance from a root cell, over the graph.
+
+        The paths run over the neighbor graph of ``pp.neighbors``, with its
+        distances as edge lengths and every edge usable in both directions. The
+        distances are divided by the largest, so the root is at 0 and the
+        farthest cell it reaches at 1; cells it cannot reach get ``inf``. This
+        is a graph distance. Diffusion pseudotime is ``tl.dpt``.
+
+        Writes ``obs['graph_pseudotime']``, and ``uns['graph_pseudotime']`` with
+        the root and the number of cells reached.
+
+        Args:
+            adata: The analysis, after ``pp.neighbors``.
+            root: The root cell, as a position or a name in ``obs_names``.
+
+        Examples:
+            ```python
+            ps.tl.graph_pseudotime(adata, root=0)
+            ps.pl.umap(adata, color="graph_pseudotime")
+            ```
+
+        See also:
+            ``ps.tl.dpt``.
+        """
+        _trajectory.graph_pseudotime(adata, root=root)
+
+    def cluster_connectivity(
+        self,
+        adata: AnnData,
+        groupby: str = "leiden",
+    ) -> None:
+        """Edges of the neighbor graph between each pair of clusters, per cell.
+
+        For two clusters, the number of neighbor-graph edges between them,
+        counted in both directions, divided by the number of cells in the two;
+        the diagonal is 1. It does not allow for how many edges chance would
+        give. ``tl.paga`` does.
+
+        Writes ``uns['cluster_connectivity']``: ``connectivities`` (clusters by
+        clusters), ``cluster_sizes`` and ``groupby``.
 
         Args:
             adata: The analysis, after ``pp.neighbors``.
@@ -3878,41 +3988,14 @@ class _Tools:
 
         Examples:
             ```python
-            ps.tl.paga(adata, groupby="leiden")
-            adata.uns["paga"]["connectivities"]
+            ps.tl.cluster_connectivity(adata, groupby="leiden")
+            adata.uns["cluster_connectivity"]["connectivities"]
             ```
 
         See also:
-            ``ps.tl.dpt``, ``ps.tl.leiden``.
+            ``ps.tl.paga``.
         """
-        from polariseq import _checks
-
-        _checks.result(adata, "distances", what="paga", where="obsp", made_by="ps.pp.neighbors")
-        _checks.groups_column(adata, groupby, what="paga")
-
-        from polariseq._polariseq import paga_connectivities as _paga
-        dist = adata.obsp["distances"]
-        try:
-            labels = np.asarray(adata.obs[groupby]).astype(np.uint32)
-        except (TypeError, ValueError):
-            raise ValueError(f"paga: obs[{groupby!r}] holds names; paga groups cells by numbered "
-                             "clusters (as leiden makes): pass that column") from None
-        n_clusters = int(labels.max()) + 1
-
-        result = _paga(
-            dist.indptr.astype(np.uint32),
-            dist.indices.astype(np.uint32),
-            dist.data.astype(np.float32),
-            adata.n_obs,
-            labels,
-            n_clusters,
-        )
-        conn = np.asarray(result["connectivities"]).reshape(n_clusters, n_clusters)
-        adata.uns["paga"] = {
-            "connectivities": conn,
-            "cluster_sizes": result["cluster_sizes"],
-            "groupby": groupby,
-        }
+        _trajectory.cluster_connectivity(adata, groupby=groupby)
 
     def umap(
         self,
