@@ -13,6 +13,7 @@ import numpy as np
 import polariseq as ps
 import polariseq._project as P
 import pytest
+from polariseq import _inputs
 
 FIXTURE = "tests/data/medium_10kx2k.h5ad"
 N_HVG, N_PCS = 200, 10
@@ -83,7 +84,7 @@ def test_the_object_runs_where_the_plan_says(proj, monkeypatch) -> None:
         min_budget_bytes = 0
 
     with monkeypatch.context() as m:
-        m.setattr(ps, "_estimate", lambda *a, **k: Spill())
+        m.setattr(_inputs, "_estimate", lambda *a, **k: Spill())
         ad = ps.read_h5ad(FIXTURE)
     assert ad.mode == "out-of-core"
     ps.pp.calculate_qc_metrics(ad)
