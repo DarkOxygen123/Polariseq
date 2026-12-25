@@ -51,6 +51,7 @@ nav:
       - Analyze a dataset larger than memory: how-to/large-data.md
       - Set the memory and threads: how-to/memory-and-threads.md
       - Read several files as one dataset: how-to/several-files.md
+      - Remove low-quality cells: how-to/quality-control.md
       - Remove doublets: how-to/doublets.md
       - Correct for batches: how-to/batches.md
       - Compare conditions: how-to/compare-conditions.md

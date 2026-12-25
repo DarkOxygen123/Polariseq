@@ -483,29 +483,35 @@ normalization, gene selection, PCA, integration (`harmony_integrate`), the neigh
 ### `ps.pp.calculate_qc_metrics`
 
 ```python
-ps.pp.calculate_qc_metrics(adata: AnnData, *, mito_prefix: str = 'MT-') -> None
+ps.pp.calculate_qc_metrics(adata: AnnData, *, mito_prefix: str = 'MT-', ribo_pattern: str | None = '^(?:rp[sl]\\d+(?!k)[a-z]*\\d*|rplp\\d|rpsa)$', hb_pattern: str | None = '^hb[abdegmqz](?:\\d|-|$)') -> None
 ```
 
 Quality metrics for every cell and gene.
 
-Counts each cell's total counts, its detected genes and the share of its counts from mitochondrial genes (gene names starting with `mito_prefix`), and each gene's number of cells, total and mean counts. Use them to choose the thresholds of `filter_cells` and `filter_genes`.
+Counts each cell's total counts and detected genes, and the share of its counts from mitochondrial, ribosomal and haemoglobin genes. Counts each gene's number of cells, total and mean counts. Use them to choose the thresholds of `filter_cells` and `filter_genes`. All of it comes from one pass over the data, in memory or out of core.
 
-Writes `obs['n_counts']`, `obs['n_genes']` and `obs['pct_counts_mt']`, and `var['n_cells']`, `var['total_counts']` and `var['mean_counts']`.
+Mitochondrial genes are those whose name starts with `mito_prefix`, in any case, so the default finds human `MT-` and mouse `mt-` genes alike. Ribosomal and haemoglobin genes are matched by regular expressions, also in any case. The default ribosomal pattern takes the cytosolic ribosomal proteins (`RPS*`, `RPL*`, `RPLP0-2`, `RPSA`) and leaves out the kinases `RPS6KA*` and `RPS6KB*`. The default haemoglobin pattern takes the globin chains (`HBA1`, `HBB`, mouse `Hbb-bs` and the like) and leaves out `HBEGF` and `HBP1`. A share is written only when its genes are in the data.
+
+Writes `obs['n_counts']`, `obs['n_genes']`, `obs['pct_counts_mt']`, `obs['pct_counts_ribo']` and `obs['pct_counts_hb']`, and `var['n_cells']`, `var['total_counts']` and `var['mean_counts']`.
 
 | argument | type | default | meaning |
 |---|---|---|---|
 | `adata` | AnnData | required | The analysis, before normalization. |
-| `mito_prefix` | str | `'MT-'` | The start of mitochondrial gene names (`"MT-"` for human, `"mt-"` for mouse). |
+| `mito_prefix` | str | `'MT-'` | The start of mitochondrial gene names, in any case. |
+| `ribo_pattern` | str \| None | `'^(?:rp[sl]\\d+(?!k)[a-z]*\\d*\|rplp\\d\|rpsa)$'` | Regular expression of ribosomal gene names; `None` skips the share. |
+| `hb_pattern` | str \| None | `'^hb[abdegmqz](?:\\d\|-\|$)'` | Regular expression of haemoglobin gene names; `None` skips the share. |
 
 ### `ps.pp.filter_cells`
 
 ```python
-ps.pp.filter_cells(adata: AnnData, *, min_counts: float = 0, max_counts: float = inf, min_genes: int = 0, max_genes: int = inf, max_pct_mt: float = inf, inplace: bool = True) -> AnnData | None
+ps.pp.filter_cells(adata: AnnData, *, min_counts: float = 0, max_counts: float = inf, min_genes: int = 0, max_genes: int = inf, max_pct_mt: float = inf, nmads: float | None = None, batch_key: str | None = None, inplace: bool = True) -> AnnData | None
 ```
 
 Remove cells outside quality thresholds.
 
 Keeps the cells whose total counts, detected genes and mitochondrial share lie within the limits given; a limit left out removes nothing. Needs `calculate_qc_metrics` first.
+
+With `nmads` the limits can also come from the data, as scater's `isOutlier` sets them. A cell is removed when the log of its total counts or of its detected genes lies more than `nmads` median absolute deviations from the median, on either side. It is also removed when its mitochondrial share lies that far above the median. The deviation is scaled by 1.4826, so it estimates the standard deviation of normal data. A metric whose deviation is zero (every cell the same) removes nothing. With `batch_key` the medians and deviations are taken in each batch, since depth and quality often differ between samples. Fixed limits given beside `nmads` apply as well.
 
 | argument | type | default | meaning |
 |---|---|---|---|
@@ -515,6 +521,8 @@ Keeps the cells whose total counts, detected genes and mitochondrial share lie w
 | `min_genes` | int | `0` | The fewest detected genes a cell may have. |
 | `max_genes` | int | `inf` | The most detected genes a cell may have. |
 | `max_pct_mt` | float | `inf` | The largest share of mitochondrial counts, in percent (needs mitochondrial genes in the data). |
+| `nmads` | float \| None | `None` | Remove outliers this many median absolute deviations from the median (3 to 5 is usual); `None` keeps to the fixed limits. |
+| `batch_key` | str \| None | `None` | The `obs` column of the samples or batches the outliers are judged in; needs `nmads`. |
 | `inplace` | bool | `True` | Remove the cells from `adata` (default); `False` returns a filtered copy and leaves `adata` as it is. |
 
 **Returns:** `None`, or the filtered copy with `inplace=False`.

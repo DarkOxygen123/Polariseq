@@ -36,6 +36,24 @@ Rust: <a href="../rust/api/polariseq_core/rowblocks/"><code>polariseq_core::rowb
 
 ## Algorithms
 
+### Quality control
+
+*Outlier limits follow scater's `isOutlier` (McCarthy et al. 2017).*
+
+`calculate_qc_metrics` counts each cell's total counts and detected genes, and the share of its counts
+from mitochondrial, ribosomal and haemoglobin genes, in one pass over the data, in memory or out of core.
+Gene names are matched in any case, so the same defaults work for human and mouse data. The ribosomal
+pattern takes the cytosolic ribosomal proteins and leaves out the RPS6 kinases and the mitochondrial
+ribosome; the haemoglobin pattern takes the globin chains and leaves out names such as `HBEGF`.
+
+`filter_cells(nmads=...)` sets the limits from the data rather than by hand. A cell is removed when the
+log of its total counts or of its detected genes lies more than `nmads` median absolute deviations from
+the median, or when its mitochondrial share lies that far above the median. The deviation is scaled by
+1.4826, so it estimates the standard deviation of normal data. With `batch_key`, medians and deviations
+are taken in each sample, since sequencing depth often differs between samples.
+
+Python: [`ps.pp.calculate_qc_metrics`](api/pp/calculate_qc_metrics.md), [`ps.pp.filter_cells`](api/pp/filter_cells.md) · Rust: <a href="../rust/api/polariseq_core/preprocess/"><code>polariseq_core::preprocess</code></a>
+
 ### Default preprocessing
 
 *Based on the dispersion-based gene selection of Seurat (Satija et al. 2015), as Scanpy implements it
@@ -247,6 +265,8 @@ Python: [`ps.tl.compare_analyses`](api/tl/compare_analyses.md)
   *Nat. Methods* 16, 1289–1296 (2019).
 - Law, C. W., Chen, Y., Shi, W. & Smyth, G. K. voom: precision weights unlock linear model analysis tools
   for RNA-seq read counts. *Genome Biol.* 15, R29 (2014).
+- McCarthy, D. J., Campbell, K. R., Lun, A. T. L. & Wills, Q. F. Scater: pre-processing, quality control,
+  normalization and visualization of single-cell RNA-seq data in R. *Bioinformatics* 33, 1179–1186 (2017).
 - McInnes, L., Healy, J. & Melville, J. UMAP: uniform manifold approximation and projection for dimension
   reduction. Preprint at https://arxiv.org/abs/1802.03426 (2018).
 - McInnes, L., Healy, J., Saul, N. & Großberger, L. UMAP: Uniform Manifold Approximation and Projection.

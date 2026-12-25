@@ -13,7 +13,7 @@ use numpy::{IntoPyArray, PyArray1, PyArray2, PyArrayDescr, PyReadonlyArray1, PyR
 use polariseq_core::{preprocess, CsrMatrix, MatrixError};
 use pyo3::exceptions::{PyIndexError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PySlice, PyTuple};
+use pyo3::types::{PyDict, PyList, PySlice, PyTuple};
 use pyo3::IntoPyObjectExt;
 use rayon::prelude::*;
 
@@ -370,24 +370,39 @@ impl PySparseMatrix {
 
     /// Per-cell and per-gene QC in one pass. `mito` is an optional per-gene
     /// mitochondrial mask. Returns a dict of numpy arrays.
-    #[pyo3(signature = (mito=None))]
+    ///
+    /// `groups` labels each gene 0 (no group) or k (group k, from 1); the per-cell counts of each
+    /// group come back as `group_counts`, a list in group order, from the same pass.
+    #[pyo3(signature = (mito=None, groups=None))]
     fn qc_metrics<'py>(
         &self,
         py: Python<'py>,
         mito: Option<PyReadonlyArray1<'py, bool>>,
+        groups: Option<PyReadonlyArray1<'py, u8>>,
     ) -> PyResult<Bound<'py, PyDict>> {
         let mask: Option<Vec<bool>> = mito.map(|m| m.as_array().to_vec());
-        if let Some(m) = &mask {
-            if m.len() != self.inner.ncols {
-                return Err(PyValueError::new_err(format!(
-                    "mito mask has length {}, expected {}",
-                    m.len(),
-                    self.inner.ncols
-                )));
+        let labels: Option<Vec<u8>> = groups.map(|g| g.as_array().to_vec());
+        for (what, len) in [
+            ("mito mask", mask.as_ref().map(Vec::len)),
+            ("groups", labels.as_ref().map(Vec::len)),
+        ] {
+            if let Some(len) = len {
+                if len != self.inner.ncols {
+                    return Err(PyValueError::new_err(format!(
+                        "{what} has length {len}, expected {}",
+                        self.inner.ncols
+                    )));
+                }
             }
         }
+        if mask.is_some() && labels.is_some() {
+            return Err(PyValueError::new_err("give mito or groups, not both"));
+        }
         let inner = &self.inner;
-        let qc = py.detach(|| preprocess::qc_metrics(inner, mask.as_deref()));
+        let (qc, group_counts) = py.detach(|| match &labels {
+            Some(l) => preprocess::qc_metrics_groups(inner, Some(l)),
+            None => (preprocess::qc_metrics(inner, mask.as_deref()), Vec::new()),
+        });
         let d = PyDict::new(py);
         d.set_item("n_counts", qc.n_counts.into_pyarray(py))?;
         d.set_item("n_genes", qc.n_genes.into_pyarray(py))?;
@@ -397,6 +412,11 @@ impl PySparseMatrix {
         }
         d.set_item("gene_n_cells", qc.gene_n_cells.into_pyarray(py))?;
         d.set_item("gene_total_counts", qc.gene_total_counts.into_pyarray(py))?;
+        let groups = PyList::empty(py);
+        for g in group_counts {
+            groups.append(g.into_pyarray(py))?;
+        }
+        d.set_item("group_counts", groups)?;
         Ok(d)
     }
 

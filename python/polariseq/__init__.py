@@ -85,6 +85,11 @@ from polariseq.planning import estimate as _estimate
 from polariseq.planning import max_cells as _max_cells
 from polariseq.resources import Budget, Resources, detect_resources
 
+RIBO_PATTERN = r"^(?:rp[sl]\d+(?!k)[a-z]*\d*|rplp\d|rpsa)$"
+"""Cytosolic ribosomal protein genes, human and mouse (not MRPS/MRPL, not the RPS6K kinases)."""
+HB_PATTERN = r"^hb[abdegmqz](?:\d|-|$)"
+"""Globin chain genes, human and mouse (not HBEGF, HBP1 or HBS1L)."""
+
 __all__ = [
     "__version__",
     "AnnData",
@@ -1842,21 +1847,33 @@ class _Preprocessing:
         adata: AnnData,
         *,
         mito_prefix: str = "MT-",
+        ribo_pattern: str | None = RIBO_PATTERN,
+        hb_pattern: str | None = HB_PATTERN,
     ) -> None:
         """Quality metrics for every cell and gene.
 
-        Counts each cell's total counts, its detected genes and the share of its counts from
-        mitochondrial genes (gene names starting with ``mito_prefix``), and each gene's number of cells,
-        total and mean counts. Use them to choose the thresholds of ``filter_cells`` and
-        ``filter_genes``.
+        Counts each cell's total counts and detected genes, and the share of its counts from
+        mitochondrial, ribosomal and haemoglobin genes. Counts each gene's number of cells, total and
+        mean counts. Use them to choose the thresholds of ``filter_cells`` and ``filter_genes``. All
+        of it comes from one pass over the data, in memory or out of core.
 
-        Writes ``obs['n_counts']``, ``obs['n_genes']`` and ``obs['pct_counts_mt']``, and
-        ``var['n_cells']``, ``var['total_counts']`` and ``var['mean_counts']``.
+        Mitochondrial genes are those whose name starts with ``mito_prefix``, in any case, so the
+        default finds human ``MT-`` and mouse ``mt-`` genes alike. Ribosomal and haemoglobin genes
+        are matched by regular expressions, also in any case. The default ribosomal pattern takes the
+        cytosolic ribosomal proteins (``RPS*``, ``RPL*``, ``RPLP0-2``, ``RPSA``) and leaves out
+        the kinases ``RPS6KA*`` and ``RPS6KB*``. The default haemoglobin pattern takes the globin
+        chains (``HBA1``, ``HBB``, mouse ``Hbb-bs`` and the like) and leaves out ``HBEGF`` and
+        ``HBP1``. A share is written only when its genes are in the data.
+
+        Writes ``obs['n_counts']``, ``obs['n_genes']``, ``obs['pct_counts_mt']``,
+        ``obs['pct_counts_ribo']`` and ``obs['pct_counts_hb']``, and ``var['n_cells']``,
+        ``var['total_counts']`` and ``var['mean_counts']``.
 
         Args:
             adata: The analysis, before normalization.
-            mito_prefix: The start of mitochondrial gene names (``"MT-"`` for human, ``"mt-"`` for
-                mouse).
+            mito_prefix: The start of mitochondrial gene names, in any case.
+            ribo_pattern: Regular expression of ribosomal gene names; ``None`` skips the share.
+            hb_pattern: Regular expression of haemoglobin gene names; ``None`` skips the share.
 
         Examples:
             ```python
@@ -1870,39 +1887,43 @@ class _Preprocessing:
         adata = self._ensure_materialized(adata)
 
         var_names = list(adata.var_names) if adata.var_names else []
-        mt_mask = None
-        if var_names and mito_prefix:
-            mt_mask = np.array(
-                [str(n).startswith(mito_prefix) for n in var_names], dtype=bool
-            )
-            if not mt_mask.any():
-                mt_mask = None
+        # Gene groups, each written as obs['pct_counts_<name>'] when it has genes in the data.
+        masks = {
+            "mt": _mito_mask(var_names, mito_prefix),
+            "ribo": _name_mask(var_names, ribo_pattern),
+            "hb": _name_mask(var_names, hb_pattern),
+        }
+        masks = {k: m for k, m in masks.items() if m is not None}
 
-        mt_counts = None
+        group_counts: dict[str, np.ndarray] = {}
         if _is_sparse(adata.X) or _is_disk(adata.X):
-            # One fused pass in Rust: cell totals, detected genes, mito counts,
+            # One fused pass in Rust: cell totals, detected genes, the counts of each gene group,
             # per-gene cell counts and totals.
-            qc = adata.X.qc_metrics(mt_mask)
+            labels = None
+            if masks:
+                labels = np.zeros(len(var_names), dtype=np.uint8)
+                for k, m in enumerate(masks.values(), start=1):
+                    labels[m & (labels == 0)] = k  # a gene in two groups counts for the first
+            qc = adata.X.qc_metrics(groups=labels)
             n_counts = qc["n_counts"]
             n_genes = qc["n_genes"]
             n_cells_per_gene = qc["gene_n_cells"]
             total_counts_gene = qc["gene_total_counts"]
-            mt_counts = qc["mt_counts"]
+            group_counts = dict(zip(masks, qc["group_counts"], strict=False))
         else:
             n_counts = adata.X.sum(axis=1)
             n_genes = (adata.X > 0).sum(axis=1)
             n_cells_per_gene = (adata.X > 0).sum(axis=0)
             total_counts_gene = adata.X.sum(axis=0)
-            if mt_mask is not None:
-                mt_counts = adata.X[:, mt_mask].sum(axis=1)
+            group_counts = {k: adata.X[:, m].sum(axis=1) for k, m in masks.items()}
 
         adata.obs["n_counts"] = np.asarray(n_counts, dtype=np.float32)
         adata.obs["n_genes"] = np.asarray(n_genes, dtype=np.int32)
 
-        if mt_counts is not None:
-            total = np.asarray(n_counts, dtype=np.float64).copy()
-            total[total == 0] = 1
-            adata.obs["pct_counts_mt"] = (np.asarray(mt_counts) / total * 100).astype(np.float32)
+        total = np.asarray(n_counts, dtype=np.float64).copy()
+        total[total == 0] = 1
+        for name, counts in group_counts.items():
+            adata.obs[f"pct_counts_{name}"] = (np.asarray(counts) / total * 100).astype(np.float32)
 
         adata.var["n_cells"] = np.asarray(n_cells_per_gene, dtype=np.int32)
         total_counts_gene = np.asarray(total_counts_gene, dtype=np.float64)
@@ -1918,12 +1939,23 @@ class _Preprocessing:
         min_genes: int = 0,
         max_genes: int = np.inf,
         max_pct_mt: float = np.inf,
+        nmads: float | None = None,
+        batch_key: str | None = None,
         inplace: bool = True,
     ) -> AnnData | None:
         """Remove cells outside quality thresholds.
 
         Keeps the cells whose total counts, detected genes and mitochondrial share lie within the limits
         given; a limit left out removes nothing. Needs ``calculate_qc_metrics`` first.
+
+        With ``nmads`` the limits can also come from the data, as scater's ``isOutlier`` sets them. A
+        cell is removed when the log of its total counts or of its detected genes lies more than
+        ``nmads`` median absolute deviations from the median, on either side. It is also removed when
+        its mitochondrial share lies that far above the median. The deviation is scaled by 1.4826, so
+        it estimates the standard deviation of normal data. A metric whose deviation is zero (every
+        cell the same) removes nothing. With ``batch_key`` the medians and deviations are taken in
+        each batch, since depth and quality often differ between samples. Fixed limits given beside
+        ``nmads`` apply as well.
 
         Args:
             adata: The analysis, after ``calculate_qc_metrics``.
@@ -1933,6 +1965,10 @@ class _Preprocessing:
             max_genes: The most detected genes a cell may have.
             max_pct_mt: The largest share of mitochondrial counts, in percent (needs mitochondrial genes
                 in the data).
+            nmads: Remove outliers this many median absolute deviations from the median (3 to 5 is
+                usual); ``None`` keeps to the fixed limits.
+            batch_key: The ``obs`` column of the samples or batches the outliers are judged in; needs
+                ``nmads``.
             inplace: Remove the cells from ``adata`` (default); ``False`` returns a filtered copy and
                 leaves ``adata`` as it is.
 
@@ -1943,17 +1979,25 @@ class _Preprocessing:
             ```python
             ps.pp.calculate_qc_metrics(adata)
             ps.pp.filter_cells(adata, min_genes=200, max_pct_mt=20)
+            ps.pp.filter_cells(adata, nmads=5, batch_key="sample")  # limits from each sample's data
             ```
 
         See also:
             ``ps.pp.calculate_qc_metrics``, ``ps.pp.filter_genes``, ``ps.pl.qc_distributions``.
         """
         adata = self._ensure_materialized(adata)
+        if batch_key is not None and nmads is None:
+            raise ValueError("filter_cells: batch_key needs nmads")
+        if nmads is not None and not nmads > 0:
+            raise ValueError(f"filter_cells: nmads must be above 0, got {nmads}")
+        if batch_key is not None and batch_key not in adata.obs:
+            raise KeyError(f"filter_cells: no obs column {batch_key!r}")
 
         # Count and gene thresholds need the per-cell totals. Without them this
         # used to keep every cell silently, which a Scanpy user (whose
         # filter_cells computes them itself) would never expect.
-        wants = min_counts > 0 or max_counts < np.inf or min_genes > 0 or max_genes < np.inf
+        wants = (min_counts > 0 or max_counts < np.inf or min_genes > 0 or max_genes < np.inf
+                 or nmads is not None)
         if wants and ("n_counts" not in adata.obs or "n_genes" not in adata.obs):
             self.calculate_qc_metrics(adata)
 
@@ -1973,6 +2017,18 @@ class _Preprocessing:
                     "on data with mitochondrial genes first"
                 )
             mask &= np.asarray(adata.obs["pct_counts_mt"]) <= max_pct_mt
+        if nmads is not None:
+            batches = None if batch_key is None else np.asarray(adata.obs[batch_key])
+            outlier = _mad_outliers(np.log1p(np.asarray(adata.obs["n_counts"], dtype=np.float64)),
+                                    nmads, batches)
+            outlier |= _mad_outliers(np.log1p(np.asarray(adata.obs["n_genes"], dtype=np.float64)),
+                                     nmads, batches)
+            if "pct_counts_mt" in adata.obs:
+                outlier |= _mad_outliers(np.asarray(adata.obs["pct_counts_mt"], dtype=np.float64),
+                                         nmads, batches, upper_only=True)
+            print(f"{int(outlier.sum()):,} cells are outliers at {nmads:g} MADs"
+                  + ("" if batch_key is None else f" within their {batch_key!r}"))
+            mask &= ~outlier
 
         n_removed = (~mask).sum()
         if inplace:
@@ -4431,11 +4487,7 @@ def process_diskbacked(
     # names wait until the matrix pass is over (measured: holding a million
     # cell names through it raised the peak by 0.3 GB).
     var_names = _read_h5ad_names(path, keys=("var",))["var"]
-    mito = None
-    if var_names is not None and mito_prefix:
-        mito = np.array([str(n).startswith(mito_prefix) for n in var_names], dtype=bool)
-        if not mito.any():
-            mito = None
+    mito = _mito_mask(list(var_names), mito_prefix) if var_names is not None else None
     if max_pct_mt < np.inf and mito is None:
         raise ValueError(
             f"max_pct_mt needs mitochondrial genes: no gene name starts with {mito_prefix!r}"
@@ -4571,6 +4623,44 @@ def _positions(key: Any, n: int, names: Any, what: str) -> np.ndarray | None:
         from polariseq import _checks
 
         raise _checks.InputError(f"no {what} named {e.args[0]!r}.{_checks.suggest(e.args[0], lookup)}") from None
+
+
+def _mito_mask(var_names: list[str], prefix: str | None) -> np.ndarray | None:
+    """Genes whose name starts with ``prefix`` in any case; ``None`` when there are none."""
+    if not var_names or not prefix:
+        return None
+    p = prefix.lower()
+    m = np.fromiter((str(n).lower().startswith(p) for n in var_names), dtype=bool, count=len(var_names))
+    return m if m.any() else None
+
+
+def _name_mask(var_names: list[str], pattern: str | None) -> np.ndarray | None:
+    """Genes whose name matches ``pattern`` in any case; ``None`` when there are none."""
+    if not var_names or not pattern:
+        return None
+    import re
+
+    rx = re.compile(pattern, re.IGNORECASE)
+    m = np.fromiter((rx.search(str(n)) is not None for n in var_names), dtype=bool,
+                    count=len(var_names))
+    return m if m.any() else None
+
+
+def _mad_outliers(x: np.ndarray, nmads: float, batches: np.ndarray | None = None, *,
+                  upper_only: bool = False) -> np.ndarray:
+    """Cells more than ``nmads`` scaled MADs from their batch's median (scater's ``isOutlier``)."""
+    out = np.zeros(len(x), dtype=bool)
+    groups = [np.arange(len(x))] if batches is None else [
+        np.flatnonzero(batches == b) for b in dict.fromkeys(batches.tolist())]
+    for idx in groups:
+        v = x[idx]
+        med = np.median(v)
+        mad = 1.4826 * np.median(np.abs(v - med))
+        if not mad > 0:
+            continue  # every cell alike: no outliers can be told apart
+        dev = (v - med) if upper_only else np.abs(v - med)
+        out[idx] = dev > nmads * mad
+    return out
 
 
 def _source_gene_names(adata: Any) -> list[str] | None:
