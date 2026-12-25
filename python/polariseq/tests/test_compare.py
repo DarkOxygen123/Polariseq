@@ -186,3 +186,50 @@ def test_comparison_plots_draw(sim):
     assert len([p for p in panels if p.get_visible()]) == 2
     with pytest.raises(ValueError, match="pick one with group="):
         ps.pl.volcano(res, show=False)
+
+
+def _as_anndata(sim, kind: str):
+    """The simulated study as scanpy users hold it, with X stored as ``kind``."""
+    b = ad.read_h5ad(sim)
+    if kind == "view":
+        return b[:, :]
+    x = {"csr": lambda m: m, "csc": lambda m: m.tocsc(), "integers": lambda m: m.astype(np.int64),
+         "dense": lambda m: m.toarray()}[kind](b.X)
+    return ad.AnnData(x, obs=b.obs, var=b.var)
+
+
+@pytest.mark.parametrize("kind", ["csr", "csc", "integers", "dense", "view"])
+def test_an_anndata_object_gives_the_same_answer(sim, proj, kind):
+    a, b = ps.read_h5ad(sim, mode="memory"), _as_anndata(sim, kind)
+    before = b.X.copy()
+    for args in ({"sample_key": "donor"}, {}):
+        want = ps.tl.compare_conditions(a, "condition", "control", groupby="cell_type", **args)
+        got = ps.tl.compare_conditions(b, "condition", "control", groupby="cell_type", **args)
+        np.testing.assert_array_equal(_stats(got), _stats(want))
+    sums = [ps.get.pseudobulk(o, "donor", groupby="cell_type", condition_key="condition")
+            for o in (a, b)]
+    want, got = (np.asarray(s.X.to_scipy().toarray() if hasattr(s.X, "to_scipy") else s.X)
+                 for s in sums)
+    np.testing.assert_array_equal(got, want)
+    # The caller's matrix is only read.
+    assert type(b.X) is type(before) and b.X.dtype == before.dtype
+    diff = before != b.X
+    assert (diff.nnz if sp.issparse(diff) else np.count_nonzero(diff)) == 0
+
+
+def test_a_logged_anndata_object_is_not_taken_for_counts(sim):
+    b = ad.read_h5ad(sim)
+    b.X = b.X.log1p()
+    b.uns["log1p"] = {"base": None}
+    with pytest.raises(ValueError, match="needs the raw counts"):
+        ps.tl.compare_conditions(b, "condition", "control", groupby="cell_type",
+                                 sample_key="donor")
+
+
+@pytest.mark.parametrize("args", [{"sample_key": "donor"}, {}])
+def test_anndata_saves_the_object_after_a_comparison(sim, tmp_path, args):
+    b = ad.read_h5ad(sim)
+    ps.tl.compare_conditions(b, "condition", "control", groupby="cell_type", **args)
+    b.write_h5ad(tmp_path / "out.h5ad")
+    groups = ad.read_h5ad(tmp_path / "out.h5ad").uns["compare_conditions"]["groups"]
+    assert list(groups["group"]) == ["A", "B"] and groups["note"].isna().all()

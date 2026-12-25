@@ -31,17 +31,26 @@ def _codes(cat: pd.Categorical) -> np.ndarray:
     return np.asarray(cat.codes, dtype=np.int64)
 
 
+def _rust_matrix(X: Any) -> Any:
+    """``X`` as the Rust core reads it. A numpy array or a scipy sparse matrix (what
+    ``anndata.AnnData`` holds) is copied once; the caller's matrix is not changed."""
+    from polariseq import SparseMatrix, _coerce_x, _is_disk, _is_sparse
+
+    X = _coerce_x(X)
+    if _is_disk(X) or _is_sparse(X):
+        return X
+    return SparseMatrix.from_dense(np.ascontiguousarray(X, dtype=np.float32))
+
+
 def raw_counts(adata: Any) -> dict[str, Any]:
     """Where the raw counts of ``adata``'s current cells and genes are read."""
-    from polariseq import SparseMatrix, _is_disk, _is_sparse
+    from polariseq import _is_disk
 
     X = adata.X
     if _is_disk(X):
         return {"source": X}  # the store's raw counts, under any normalization
     if not any(k in adata.uns for k in ("normalize", "log1p", "pearson_residuals_normalization")):
-        if not _is_sparse(X):
-            X = SparseMatrix.from_dense(np.ascontiguousarray(X, dtype=np.float32))
-        return {"source": X}
+        return {"source": _rust_matrix(X)}
     src = getattr(adata, "_source", None)
     if src is None:
         raise ValueError(
@@ -201,8 +210,8 @@ def compare_conditions(adata: Any, condition_key: str, reference: str, *,
         cc, gc = _codes(cond), _codes(grp)
         ok = keep & (cc >= 0) & (gc >= 0)
         label = np.where(ok, gc * len(cond.categories) + cc, _MAX).astype(np.uint32)
-        rows, infos = compare_cells(adata.X, label, len(grp.categories), len(cond.categories), ref,
-                                    min_cells=int(min_cells))
+        rows, infos = compare_cells(_rust_matrix(adata.X), label, len(grp.categories),
+                                    len(cond.categories), ref, min_cells=int(min_cells))
         method = "cells: Welch's t-test on the normalized values"
     else:
         rep = categorical(adata.obs[sample_key])
@@ -250,6 +259,8 @@ def compare_conditions(adata: Any, condition_key: str, reference: str, *,
                 del info[column]
         if "condition" in info:
             info["condition"] = [cond.categories[c] for c in info["condition"]]
+        # Mostly missing: anndata writes a category with gaps, not a text column with gaps.
+        info["note"] = pd.Categorical(info["note"])
         skipped = info[info["note"].notna()]
         if len(skipped):
             import warnings
