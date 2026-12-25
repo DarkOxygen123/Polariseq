@@ -3085,15 +3085,21 @@ class _Tools:
         gene_list: list[str],
         score_name: str | None = None,
         *,
-        seed: int = 42,
+        ctrl_size: int = 50,
+        n_bins: int = 25,
+        ctrl_as_ref: bool = True,
+        seed: int = 0,
     ) -> None:
         """Score each cell for a gene set.
 
         A cell's score is its mean expression of the genes in ``gene_list`` minus its mean expression of
-        control genes: ``max(50, 5 × the set's size)`` genes drawn at random from all the other genes.
-        Seurat's module score (Tirosh et al. 2016) works the same way but draws its control genes from
-        genes of similar mean expression. Genes of the set that are not in the data are left out, with a
-        warning. Runs in memory only.
+        control genes of similar average expression, as in Seurat's module score (Tirosh et al. 2016).
+        All genes are ranked by their mean over cells and cut into ``n_bins`` bins of equal size. For
+        each bin that holds a gene of the set, ``ctrl_size`` genes of that bin are drawn at random as
+        controls. With the same arguments the scores equal those of ``scanpy.tl.score_genes``, which
+        uses the same bins and the same random draws.
+
+        Genes of the set that are not in the data are left out, with a warning. Runs in memory only.
 
         Writes the scores to ``obs[score_name]``.
 
@@ -3101,6 +3107,11 @@ class _Tools:
             adata: The analysis, log-normalized, in memory.
             gene_list: The genes of the set.
             score_name: The ``obs`` column of the scores (default: ``score_`` and the first gene's name).
+            ctrl_size: Control genes drawn from each bin that holds a gene of the set.
+            n_bins: Expression bins the genes are cut into.
+            ctrl_as_ref: Whether genes of the set can be drawn and then dropped from the controls
+                (Scanpy's default). With ``False`` they are left out before the draw, so each bin
+                gives a full ``ctrl_size`` controls.
             seed: Random seed of the control genes.
 
         Examples:
@@ -3113,6 +3124,10 @@ class _Tools:
             ``ps.tl.auto_annotate``.
         """
         _in_memory_only(adata, "score_genes")
+        if n_bins < 2:
+            raise ValueError(f"score_genes: n_bins must be at least 2, got {n_bins}")
+        if ctrl_size < 1:
+            raise ValueError(f"score_genes: ctrl_size must be at least 1, got {ctrl_size}")
         pp = _Preprocessing()
         pp._ensure_materialized(adata)
 
@@ -3134,28 +3149,43 @@ class _Tools:
             warnings.warn(f"score_genes: {len(missing)} of the {len(gene_list)} genes are not in "
                           f"the data and are left out of the score: {_checks.listing(missing)}",
                           stacklevel=2)
-        gene_idx = [var_names.index(g) for g in found]
+        gene_idx = np.unique([var_names.index(g) for g in found])
 
-        # Mean expression of the gene set.
-        if _is_sparse(adata.X):
-            subset = adata.X[:, gene_idx]
-            set_mean = np.asarray(subset.mean(axis=1)).flatten()
-        else:
-            set_mean = adata.X[:, gene_idx].mean(axis=1)
-
-        # Control set: random genes from all the genes outside the set (not matched by expression).
-        rng = np.random.default_rng(seed)
-        n_control = max(50, len(gene_idx) * 5)
-        all_idx = np.arange(adata.n_vars)
-        control_idx = rng.choice(all_idx[~np.isin(all_idx, gene_idx)], size=min(n_control, adata.n_vars - len(gene_idx)), replace=False)
+        def row_means(cols: np.ndarray) -> np.ndarray:
+            if _is_sparse(adata.X):
+                return np.asarray(adata.X[:, cols.tolist()].mean(axis=1), dtype=np.float64).ravel()
+            return np.asarray(adata.X[:, cols], dtype=np.float64).mean(axis=1)
 
         if _is_sparse(adata.X):
-            control_subset = adata.X[:, control_idx]
-            control_mean = np.asarray(control_subset.mean(axis=1)).flatten()
+            gene_avg = np.asarray(adata.X.mean(axis=0), dtype=np.float64).ravel()
         else:
-            control_mean = adata.X[:, control_idx].mean(axis=1)
+            gene_avg = np.asarray(adata.X, dtype=np.float64).mean(axis=0)
 
-        adata.obs[score_name] = (set_mean - control_mean).astype(np.float32)
+        # Rank genes by mean expression and cut the ranks into equal bins (ties share the lower rank).
+        import pandas as pd
+
+        pool = np.flatnonzero(np.isfinite(gene_avg))
+        n_items = max(1, int(np.round(len(pool) / (n_bins - 1))))
+        cut = pd.Series(gene_avg[pool]).rank(method="min").to_numpy() // n_items
+        in_set = np.isin(pool, gene_idx)
+
+        # The same draws as scanpy: one legacy NumPy generator, one draw per bin in bin order.
+        rng = np.random.RandomState(seed)
+        controls: list[np.ndarray] = []
+        for c in np.unique(cut[in_set]):
+            candidates = pool[cut == c] if ctrl_as_ref else pool[(cut == c) & ~in_set]
+            if ctrl_size < len(candidates):
+                candidates = candidates[rng.choice(len(candidates), size=ctrl_size, replace=False)]
+            if ctrl_as_ref:
+                candidates = candidates[~np.isin(candidates, gene_idx)]
+            controls.append(candidates)
+        control_idx = np.unique(np.concatenate(controls)) if controls else np.empty(0, dtype=np.intp)
+        if len(control_idx) == 0:
+            raise RuntimeError("score_genes: no control genes in any expression bin; the data has too "
+                               "few genes outside the set" + ("" if not ctrl_as_ref else
+                               " (try ctrl_as_ref=False)"))
+
+        adata.obs[score_name] = row_means(gene_idx) - row_means(control_idx)
         _derived(adata, score_name)
 
     def auto_annotate(

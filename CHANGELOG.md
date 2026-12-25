@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Gene scores use expression-matched controls.** `ps.tl.score_genes` drew its control genes at
+  random from all genes, so a set of highly expressed genes scored high in every cell. Controls now
+  come from the same expression bins as the set's genes, as in Seurat and Scanpy. The bins and draws
+  are Scanpy's: with the same seed the scores match `scanpy.tl.score_genes` to 1e-6 (tested on six
+  gene sets). New arguments `ctrl_size`, `n_bins` and `ctrl_as_ref`; the default seed is now 0,
+  Scanpy's, and scores are float64. Scores from earlier versions will differ.
+
 - **Gene variances stay accurate for low-spread genes.** The per-gene variance behind HVG selection
   and PCA scaling was `E[x²] − E[x]²`, which cancels when a gene's spread is tiny next to its mean
   (2 M cells at 10⁴ ± 0.1: 10% off). Each block now checks for that cancellation and recomputes only
