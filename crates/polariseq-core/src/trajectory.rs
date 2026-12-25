@@ -163,9 +163,8 @@ pub fn paga(
     for i in 0..n {
         let (s, e) = (graph.indptr[i] as usize, graph.indptr[i + 1] as usize);
         let ci = labels[i] as usize;
-        for k in s..e {
-            let cell_j = graph.indices[k] as usize;
-            let cj = labels[cell_j] as usize;
+        for &cell_j in &graph.indices[s..e] {
+            let cj = labels[cell_j as usize] as usize;
             edge_counts[ci * n_clusters + cj] += 1;
         }
     }
