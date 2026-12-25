@@ -55,6 +55,7 @@ nav:
       - Remove doublets: how-to/doublets.md
       - Correct for batches: how-to/batches.md
       - Compare conditions: how-to/compare-conditions.md
+      - Find marker genes: how-to/markers.md
       - Name the cell types: how-to/cell-types.md
       - Try other settings: how-to/compare-settings.md
       - Save and continue later: how-to/save-and-reopen.md

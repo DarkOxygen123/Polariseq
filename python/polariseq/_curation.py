@@ -216,19 +216,25 @@ def subcluster(adata: Any, cluster: Any, groupby: str = "leiden", *, resolution:
     return len(parts)
 
 
-def markers(adata: Any, n: int = 10, *, groups: list | None = None, wide: bool = False) -> pd.DataFrame:
+def markers(adata: Any, n: int = 10, *, groups: list | None = None, wide: bool = False,
+            min_logfoldchange: float | None = None, min_pct: float | None = None,
+            max_pval_adj: float | None = None) -> pd.DataFrame:
     """The top marker genes of each cluster, from ``tl.rank_genes_groups``, as a table.
 
-    Long form (default): one row per cluster and gene, with the rank, the score (Welch's t), the log
-    fold change, the adjusted p-value and the fraction of the cluster's cells expressing the gene.
-    ``wide=True``: one column per cluster listing its top ``n`` genes, the table to read when naming
-    clusters.
+    Long form (default): one row per cluster and gene, with the rank, the score (Welch's t or the
+    Wilcoxon z), the log fold change, the adjusted p-value and the fraction of the cluster's cells
+    expressing the gene. ``wide=True``: one column per cluster listing its top ``n`` genes, the table
+    to read when naming clusters. The filters drop genes before the top ``n`` are taken; ``rank``
+    stays the gene's place in the full ranking.
 
     Args:
         adata: The analysis, after ``tl.rank_genes_groups``.
         n: Genes per cluster.
         groups: Clusters to include (default: all ranked).
         wide: One column of gene names per cluster instead of the long table.
+        min_logfoldchange: Keep genes whose log2 fold change is at least this.
+        min_pct: Keep genes expressed in at least this fraction of the cluster's cells.
+        max_pval_adj: Keep genes whose adjusted p-value is at most this.
     """
     res = adata.uns.get("rank_genes_groups")
     if not res:
@@ -239,13 +245,23 @@ def markers(adata: Any, n: int = 10, *, groups: list | None = None, wide: bool =
     unknown = [k for k in keys if k not in res]
     if unknown:
         raise KeyError(f"{unknown} were not ranked; ranked: {list(res)}")
+
+    def kept(r: dict) -> list:
+        ok = np.ones(len(r["names"]), dtype=bool)
+        if min_logfoldchange is not None:
+            ok &= np.asarray(r["logfoldchanges"], dtype=float) >= min_logfoldchange
+        if min_pct is not None:
+            ok &= np.asarray(r["pts"], dtype=float) >= min_pct
+        if max_pval_adj is not None:
+            ok &= np.asarray(r["pvals_adj"], dtype=float) <= max_pval_adj
+        return list(np.flatnonzero(ok)[:n])
+
     if wide:
-        return pd.DataFrame({k: pd.Series(list(res[k]["names"][:n])) for k in keys})
+        return pd.DataFrame({k: pd.Series([res[k]["names"][i] for i in kept(res[k])]) for k in keys})
     rows = []
     for k in keys:
         r = res[k]
-        m = min(n, len(r["names"]))
-        for i in range(m):
+        for i in kept(r):
             rows.append({"group": k, "rank": i + 1, "gene": r["names"][i], "score": float(r["scores"][i]),
                          "logfoldchange": float(r["logfoldchanges"][i]),
                          "pval_adj": float(r["pvals_adj"][i]), "pct": float(r["pts"][i])})

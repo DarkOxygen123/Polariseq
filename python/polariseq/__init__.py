@@ -2889,29 +2889,44 @@ class _Tools:
         groups: list[str] | None = None,
         reference: str = "rest",
         n_genes: int = 50,
+        method: str = "t-test",
+        tie_correct: bool = False,
     ) -> None:
         """Find the marker genes of each group.
 
         Compares each group's cells with all other cells (``reference="rest"``) or with one group, gene by
-        gene, with Welch's t-test (Welch 1947) as Scanpy's ``rank_genes_groups(method="t-test")`` does,
-        and ranks the genes by their t-statistic. P-values are adjusted for the number of genes tested
-        (Benjamini and Hochberg 1995).
+        gene, and ranks the genes by the test statistic. Two tests are offered, both computed as Scanpy's
+        ``rank_genes_groups`` computes them:
+
+        - ``"t-test"``: Welch's t-test (Welch 1947), p-values from the t distribution with Welch's degrees
+          of freedom.
+        - ``"wilcoxon"``: the Wilcoxon rank-sum test (Mann and Whitney 1947), z-scores from the normal
+          approximation. Ranks need every value of a gene at once, so on a matrix that stays on disk the
+          values are streamed for a run of genes at a time.
+
+        Log fold changes are ``log2`` of the ratio of the group means of ``expm1`` of the data. P-values
+        are adjusted over all genes (Benjamini and Hochberg 1995).
 
         Writes ``uns['rank_genes_groups']`` (for each group, the top genes with their scores, log fold
-        changes and p-values) and ``uns['rank_genes_groups_params']``. ``ps.get.markers`` turns it into a
-        table. To compare conditions with donors as replicates, use ``compare_conditions``.
+        changes, p-values and the share of cells expressing them) and ``uns['rank_genes_groups_params']``.
+        ``ps.get.markers`` turns it into a table. To compare conditions with donors as replicates, use
+        ``compare_conditions``.
 
         Args:
             adata: The analysis, log-normalized.
             groupby: The ``obs`` column of the groups: clusters, or any labels.
-            groups: The groups to rank (default: all but the reference).
+            groups: The groups to rank (default: all but the reference). With ``reference="rest"`` the
+                other groups still count as the rest.
             reference: ``"rest"``, or the group the others are compared with.
             n_genes: How many top genes to keep per group.
+            method: ``"t-test"`` or ``"wilcoxon"``.
+            tie_correct: For ``"wilcoxon"``, correct the variance for tied values, as Scanpy's
+                ``tie_correct=True`` does.
 
         Examples:
             ```python
-            ps.tl.rank_genes_groups(adata, groupby="leiden")
-            ps.get.markers(adata, n=5)
+            ps.tl.rank_genes_groups(adata, groupby="leiden", method="wilcoxon")
+            ps.get.markers(adata, n=5, min_logfoldchange=1)
             ps.pl.rank_genes_groups(adata, n_genes=8)
             ```
 
@@ -2919,98 +2934,77 @@ class _Tools:
             ``ps.get.markers`` gives the result as a table. ``ps.pl.rank_genes_groups`` plots the top genes
             of each group. ``ps.tl.compare_conditions`` compares conditions with donors as replicates.
         """
+        from polariseq import _checks
         from polariseq._compare import categorical
 
-        src = adata.uns.get("disk_backed")
-        if src is not None:
-            self._rank_genes_groups_file(adata, groupby, n_genes, src)
-            return
-
-        pp = _Preprocessing()
-        pp._ensure_materialized(adata)
-
-        from polariseq import _checks
-
+        if method not in ("t-test", "wilcoxon"):
+            raise ValueError(f"rank_genes_groups: method must be 't-test' or 'wilcoxon', not {method!r}")
         _checks.groups_column(adata, groupby, what="rank_genes_groups")
-        cat = categorical(adata.obs[groupby])
-        names = [str(c) for c in cat.categories]
-        codes = np.asarray(cat.codes, dtype=np.int64)
-        if groups is not None:
-            _checks.values_in(groups, names, what="rank_genes_groups groups", column=f"obs[{groupby!r}]")
-        wanted = set(names if groups is None else map(str, groups))
-        var_names = list(adata.var_names) if adata.var_names else [f"gene_{i}" for i in range(adata.n_vars)]
-        X = adata.X if (_is_sparse(adata.X) or _is_disk(adata.X)) else SparseMatrix.from_dense(
-            np.ascontiguousarray(adata.X, dtype=np.float32))
-
-        if reference != "rest":
-            _checks.values_in([reference], names, what="rank_genes_groups reference",
-                              column=f"obs[{groupby!r}]")
-            from polariseq._polariseq import compare_cells
-
-            ref = names.index(reference)
-            use = np.array([(n in wanted) or i == ref for i, n in enumerate(names)])
-            label = np.where((codes >= 0) & use[np.maximum(codes, 0)], codes, 2**32 - 1)
-            rows, _ = compare_cells(X, label.astype(np.uint32), 1, len(names), ref, min_cells=2)
-            out = {}
-            for code in np.unique(rows["condition"]):
-                sel = np.flatnonzero(rows["condition"] == code)
-                order = sel[np.argsort(-rows["t"][sel], kind="stable")][:n_genes]
-                out[names[int(code)]] = {
-                    "names": [var_names[int(j)] for j in rows["gene"][order]],
-                    "scores": np.asarray(rows["t"][order]),
-                    "logfoldchanges": np.asarray(rows["log_fc"][order]),
-                    "pvals": np.asarray(rows["p_value"][order]),
-                    "pvals_adj": np.asarray(rows["adj_p_value"][order]),
-                    "pts": np.asarray(rows["pct_condition"][order]),
-                }
-            adata.uns["rank_genes_groups"] = out
-            adata.uns["rank_genes_groups_params"] = {"groupby": groupby, "reference": reference}
-            return
-
-        labels = np.where(codes >= 0, codes, 2**32 - 1).astype(np.uint32)
-        if _is_disk(X):
-            result = X.rank_genes_groups(labels, len(names))
-        else:
-            from polariseq._polariseq import rank_genes_groups as _rgg
-            result = _rgg(X, labels, len(names))
-        result = {"groups": [dict(g, group_id=names[g["group_id"]]) for g in result["groups"]
-                             if names[g["group_id"]] in wanted]}
-        self._store_rank_genes(adata, result, var_names, n_genes)
-        adata.uns["rank_genes_groups_params"] = {"groupby": groupby, "reference": reference}
-
-    def _rank_genes_groups_file(self, adata: AnnData, groupby: str, n_genes: int,
-                                src: dict) -> None:
-        """``rank_genes_groups`` for a :func:`process_diskbacked` result.
-
-        The matrix never entered memory, so the per-cluster statistics are
-        streamed from the file, normalized and log-transformed as the analysis
-        did, over the genes it kept; cells removed in quality control take no
-        part. The test and the result are those of the in-memory function.
-        """
-        from polariseq import _checks
-        from polariseq._polariseq import rank_genes_groups_file
-
-        _checks.groups_column(adata, groupby, what="rank_genes_groups")
-        from polariseq._compare import categorical
         cat = categorical(adata.obs[groupby])
         names = [str(c) for c in cat.categories]
         n_groups = len(names)
         codes = np.asarray(cat.codes, dtype=np.int64)
-        labels = np.where(codes >= 0, codes, n_groups).astype(np.uint32)
+        if groups is not None:
+            _checks.values_in(groups, names, what="rank_genes_groups groups", column=f"obs[{groupby!r}]")
+        ref = None
+        if reference != "rest":
+            _checks.values_in([reference], names, what="rank_genes_groups reference",
+                              column=f"obs[{groupby!r}]")
+            ref = names.index(reference)
+        wanted = {n for i, n in enumerate(names) if i != ref} if groups is None else set(map(str, groups))
+        labels = np.where(codes >= 0, codes, n_groups)
+        if ref is not None:
+            # Against one group, the cells of groups not asked for take no part.
+            use = np.array([n in wanted or i == ref for i, n in enumerate(names)] + [False])
+            labels = np.where(use[labels], labels, n_groups)
+        labels = labels.astype(np.uint32)
+        options = {"method": method, "reference": ref, "tie_correct": tie_correct}
+
+        src = adata.uns.get("disk_backed")
+        if src is not None:
+            result, var_names = self._rank_genes_groups_file(adata, labels, n_groups, src, options)
+        else:
+            _Preprocessing()._ensure_materialized(adata)
+            var_names = list(adata.var_names) if adata.var_names else [f"gene_{i}" for i in range(adata.n_vars)]
+            X = adata.X if (_is_sparse(adata.X) or _is_disk(adata.X)) else SparseMatrix.from_dense(
+                np.ascontiguousarray(adata.X, dtype=np.float32))
+            if _is_disk(X):
+                result = X.rank_genes_groups(labels, n_groups, **options)
+            else:
+                from polariseq._polariseq import rank_genes_groups as _rgg
+                result = _rgg(X, labels, n_groups, **options)
+        result = {"groups": [dict(g, group_id=names[g["group_id"]]) for g in result["groups"]
+                             if g["group_id"] < n_groups and names[g["group_id"]] in wanted
+                             and g["group_id"] != ref]}
+        self._store_rank_genes(adata, result, var_names, n_genes)
+        params = {"groupby": groupby, "reference": reference, "method": method,
+                  "corr_method": "benjamini-hochberg"}
+        if method == "wilcoxon":
+            params["tie_correct"] = tie_correct
+        adata.uns["rank_genes_groups_params"] = params
+
+    @staticmethod
+    def _rank_genes_groups_file(adata: AnnData, labels: np.ndarray, n_groups: int, src: dict,
+                                options: dict) -> tuple[dict, list]:
+        """``rank_genes_groups`` for a :func:`process_diskbacked` result.
+
+        The matrix never entered memory, so it is streamed from the file, normalized and log-transformed
+        as the analysis did, over the genes it kept; cells removed in quality control take no part. The
+        test and the result are those of the in-memory function.
+        """
+        from polariseq._polariseq import rank_genes_groups_file
+
         full = np.full(int(src["n_obs_file"]), n_groups, dtype=np.uint32)  # n_groups: left out
         full[np.asarray(adata.obs["file_row"], dtype=np.int64)] = labels
         keep = np.asarray(adata.var["kept"], dtype=bool) if "kept" in adata.var else None
         result = rank_genes_groups_file(
             src["path"], full, n_groups, float(src["target_sum"]),
-            None if keep is None or keep.all() else keep,
+            None if keep is None or keep.all() else keep, **options,
         )
         gene_names = adata.var.get("name")
         var_names = ([str(g) for g in gene_names] if gene_names is not None
                      else [f"gene_{i}" for i in range(int(src["n_vars_file"]))])
-        result = {"groups": [dict(g, group_id=names[g["group_id"]]) for g in result["groups"]
-                             if g["group_id"] < n_groups]}
-        self._store_rank_genes(adata, result, var_names, n_genes)
-        adata.uns["rank_genes_groups_params"] = {"groupby": groupby, "reference": "rest"}
+        return result, var_names
 
     @staticmethod
     def _store_rank_genes(adata: AnnData, result: dict, var_names: list, n_genes: int) -> None:
@@ -3997,7 +3991,8 @@ class _Get:
     """The ``ps.get`` namespace: data taken out of an analysis."""
 
     def markers(self, adata: AnnData, n: int = 10, *, groups: list | None = None,
-                wide: bool = False) -> Any:
+                wide: bool = False, min_logfoldchange: float | None = None,
+                min_pct: float | None = None, max_pval_adj: float | None = None) -> Any:
         """The top marker genes of each cluster, as a table.
 
         Reads what ``tl.rank_genes_groups`` found. The long table has one row per cluster and gene;
@@ -4008,6 +4003,10 @@ class _Get:
             n: Genes per cluster.
             groups: The clusters to include (default: all that were ranked).
             wide: One column of gene names per cluster.
+            min_logfoldchange: Keep genes whose log2 fold change is at least this.
+            min_pct: Keep genes expressed in at least this share of the cluster's cells.
+            max_pval_adj: Keep genes whose adjusted p-value is at most this. The filters apply before
+                the top ``n`` are taken, to the genes ``rank_genes_groups`` stored (its ``n_genes``).
 
         Returns:
             A ``pandas.DataFrame``: ``group``, ``rank``, ``gene``, ``score``, ``logfoldchange``,
@@ -4018,13 +4017,15 @@ class _Get:
             ```python
             ps.tl.rank_genes_groups(adata, groupby="leiden")
             ps.get.markers(adata, n=5, wide=True)
+            ps.get.markers(adata, n=5, min_logfoldchange=1, min_pct=0.25)
             ```
 
         See also:
             ``ps.tl.rank_genes_groups``, ``ps.pl.dotplot``.
         """
         from polariseq._curation import markers
-        return markers(adata, n, groups=groups, wide=wide)
+        return markers(adata, n, groups=groups, wide=wide, min_logfoldchange=min_logfoldchange,
+                       min_pct=min_pct, max_pval_adj=max_pval_adj)
 
     def pseudobulk(self, adata: AnnData | LazyAnnData, sample_key: str, *,
                    groupby: str | None = None, condition_key: str | None = None,

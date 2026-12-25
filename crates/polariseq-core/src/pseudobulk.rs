@@ -353,7 +353,7 @@ fn inc_beta(a: f64, b: f64, x: f64, y: f64) -> f64 {
 
 /// Two-sided p-value of Student's `t` on `df` (real) degrees of freedom:
 /// `I_{df/(df+t²)}(df/2, 1/2)`; the normal distribution when `df` is infinite.
-fn t_two_sided(t: f64, df: f64) -> f64 {
+pub(crate) fn t_two_sided(t: f64, df: f64) -> f64 {
     if t.is_nan() || df.is_nan() {
         return f64::NAN;
     }

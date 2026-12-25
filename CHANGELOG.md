@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **Wilcoxon markers, and markers against one cluster out of core.** `ps.tl.rank_genes_groups` takes
+  `method="wilcoxon"` (with `tie_correct`) beside the t-test, in memory or out of core; on a matrix that
+  stays on disk the nonzero values are streamed a run of genes at a time under a fixed memory budget.
+  `reference=` now works for both tests and for out-of-core results. Every statistic matches Scanpy 1.12
+  within 2 × 10⁻⁴ relative for every gene, in all six combinations tested. `ps.get.markers` gains
+  `min_logfoldchange`, `min_pct` and `max_pval_adj`.
+  The t-test now also matches Scanpy where it did not: p-values come from the t distribution with
+  Welch's degrees of freedom (they were normal), log fold changes are taken on `expm1` of the data, and
+  genes with no spread are kept with score 0 and p 1, so the adjustment counts every gene. P-values and
+  fold changes from earlier versions will differ.
+
 - **Quality control from the data.** `ps.pp.filter_cells(nmads=5)` removes cells whose counts,
   detected genes or mitochondrial share lie that many median absolute deviations from the median, as
   scater's `isOutlier` does; `batch_key` judges each sample against its own median. `calculate_qc_metrics`

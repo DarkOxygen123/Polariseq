@@ -159,11 +159,20 @@ Python: [`ps.pp.scrublet`](api/pp/scrublet.md) · Rust: <a href="../rust/api/pol
 
 ### Marker genes
 
-*Based on Welch's t-test (Welch 1947), as Scanpy's `rank_genes_groups(method="t-test")` applies it, with
-Benjamini–Hochberg adjusted p-values (Benjamini and Hochberg 1995).*
+*Based on Welch's t-test (Welch 1947) and the Wilcoxon rank-sum test (Mann and Whitney 1947), as Scanpy's
+`rank_genes_groups` applies them, with Benjamini–Hochberg adjusted p-values (Benjamini and Hochberg 1995).*
 
-Compares each cluster with the other cells, gene by gene, and adjusts the p-values for the number of
-genes tested. One pass over the data collects everything the test needs, in memory or out of core.
+Compares each cluster with the other cells, or with one chosen cluster, gene by gene, and adjusts the
+p-values over all genes. The t-test takes its p-values from the t distribution with Welch's degrees of
+freedom; the rank-sum test uses the normal approximation, with an optional correction for ties. Log fold
+changes are those Scanpy reports: log2 of the ratio of the group means of `expm1` of the data.
+
+The t-test needs only per-cluster sums, so one pass over the data is enough. Ranks need every value of a
+gene at once. Most values are zero, and the zeros of a gene tie at one known rank, so only the nonzero
+values are sorted. On a matrix that stays on disk they are streamed for a run of genes at a time, each run
+small enough for a fixed memory budget, and the result does not depend on the budget. Every statistic
+matches Scanpy 1.12 to within 2 × 10⁻⁴ relative on a 10,000-cell test set, for both tests, against the
+rest and against one group.
 
 Python: [`ps.tl.rank_genes_groups`](api/tl/rank_genes_groups.md) · Rust: <a href="../rust/api/polariseq_core/de/"><code>polariseq_core::de</code></a>
 
@@ -265,6 +274,8 @@ Python: [`ps.tl.compare_analyses`](api/tl/compare_analyses.md)
   *Nat. Methods* 16, 1289–1296 (2019).
 - Law, C. W., Chen, Y., Shi, W. & Smyth, G. K. voom: precision weights unlock linear model analysis tools
   for RNA-seq read counts. *Genome Biol.* 15, R29 (2014).
+- Mann, H. B. & Whitney, D. R. On a test of whether one of two random variables is stochastically larger
+  than the other. *Ann. Math. Stat.* 18, 50–60 (1947).
 - McCarthy, D. J., Campbell, K. R., Lun, A. T. L. & Wills, Q. F. Scater: pre-processing, quality control,
   normalization and visualization of single-cell RNA-seq data in R. *Bioinformatics* 33, 1179–1186 (2017).
 - McInnes, L., Healy, J. & Melville, J. UMAP: uniform manifold approximation and projection for dimension
