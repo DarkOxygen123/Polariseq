@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Gene variances stay accurate for low-spread genes.** The per-gene variance behind HVG selection
+  and PCA scaling was `E[x²] − E[x]²`, which cancels when a gene's spread is tiny next to its mean
+  (2 M cells at 10⁴ ± 0.1: 10% off). Each block now checks for that cancellation and recomputes only
+  the affected genes about the block mean, and blocks merge with Chan's pairwise update; scanpy ≥ 1.12
+  is likewise cancellation-safe. Means are unchanged to the bit; on ordinary genes variances move by
+  rounding only (≤ 1e-12 relative). No slower and no extra memory: on 200k × 2k counts, two
+  interleaved runs against 0.2.2 on an 8-core laptop gave 14–17 ms against 19 ms raw, and 64–65 ms
+  against 74–76 ms with `expm1` (criterion medians; `benches/core_smoke.rs`).
+
 - **No spurious thread warning.** An analysis that ran parallel work before reading the budget (an
   object made from an array, then `pp.pca`) warned "could not set the worker pool to 4 threads" on
   the first step that read it, though no thread count had been asked for. The budget now takes the

@@ -275,6 +275,13 @@ mod tests {
                 stats.means[j],
                 want.means[j]
             );
+            // Chan merges over 10-row blocks vs one block: rounding only.
+            assert!(
+                (stats.variances[j] - want.variances[j]).abs() <= 1e-12 * want.variances[j],
+                "gene {j}: var {} vs {}",
+                stats.variances[j],
+                want.variances[j]
+            );
         }
         assert_eq!(src.seen.into_inner().unwrap().len(), 10);
     }
