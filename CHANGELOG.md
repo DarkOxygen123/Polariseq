@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Out-of-core results know their genes.** The object `ps.process_diskbacked` returns now has the number of
+  genes and the gene names of the file. It said `n_vars == 1` and held a column of zeros. The matrix is still
+  only in the file, so reading `adata.X` raises an error that says where it is, and selecting cells or genes
+  works. Analyses saved by earlier versions are corrected when they are loaded.
+
+- **Memory plans of small files.** `ps.plan` charged every in-memory read 0.8 GB, so it planned 1.1 GB for a
+  file whose whole run needs 0.25 GB. A small file is now charged by its size. Plans of files whose matrix is
+  0.8 GB or more are unchanged.
+
 - **Diffusion map, diffusion pseudotime and PAGA.** `ps.tl.dpt` and `ps.tl.paga` now return different
   numbers. They compute what the papers of those names describe, as Scanpy does. Until now `dpt` was a
   shortest-path distance on the neighbor graph and `paga` was edges between clusters over their number of

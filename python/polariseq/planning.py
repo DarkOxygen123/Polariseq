@@ -244,6 +244,8 @@ PROCESS_OVERHEAD_BYTES = 300_000_000
 #: In memory, what reading the file holds above the matrix (the reader's
 #: buffers and the cell names). Measured with 0.2.0 on a compute node: 0.42 GB on the
 #: 1.3M-cell mouse brain, 0.34 GB on the 4.06M-cell fetal atlas; set at 0.8 GB.
+#: The buffers hold parts of the file, so a small file is charged no more than the
+#: size of its own matrix (PBMC 3k, an 18 MB matrix: the read held 0.02 GB).
 IN_MEMORY_READ_BYTES = 800_000_000
 #: In memory, quality control's per-cell results, built in Python and kept.
 #: Measured with 0.2.0 on a compute node above the matrix and the read: 0.65 GB on
@@ -686,7 +688,7 @@ def estimate(
         StepCost(
             "load",
             resident,
-            block_bytes + (ram_bytes if merging else 0) + (IN_MEMORY_READ_BYTES if storage == "ram" else 0),
+            block_bytes + (ram_bytes if merging else 0) + (min(IN_MEMORY_READ_BYTES, ram_bytes) if storage == "ram" else 0),
             "streamed in blocks" if storage == "spill" else
             (f"{n_files} files merged: the rows and the merged matrix both alive"
              if merging else ""),

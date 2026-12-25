@@ -1231,7 +1231,7 @@ def _embedding(
             cb.set_label(str(color), fontsize=t["tick"], color=_c("text_sub"))
     else:
         hint = ""
-        if adata.uns.get("hvg"):
+        if adata.uns.get("hvg") and "disk_backed" not in adata.uns:
             hint = (
                 f" This object was subset to {adata.n_vars:,} "
                 f"highly-variable genes, so most genes are no longer in it — "

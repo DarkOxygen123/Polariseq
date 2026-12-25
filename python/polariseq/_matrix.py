@@ -9,6 +9,57 @@ import numpy as np
 from polariseq import _results
 from polariseq._polariseq import DiskMatrix, SparseMatrix
 
+_ON_FILE = ("this analysis was made out of core (ps.process_diskbacked), so the expression matrix stayed in "
+            "its file and is not in this object. Its results (obs, var, obsm, obsp) are here, and "
+            "ps.tl.rank_genes_groups reads the file itself; for a step that needs the matrix, open the file "
+            "with ps.read_h5ad (its path is in adata.uns['disk_backed']['path'])")
+
+
+class _OnFile:
+    """The ``X`` of a :func:`polariseq.process_diskbacked` result: the size of the matrix, without its values.
+
+    The matrix stayed in the file, so reading values from this is an error rather than zeros. Selecting
+    cells and genes works and keeps the count of both; ``cols`` holds the selected genes' positions in the
+    file (``None``: every gene). ``kept`` flags the file's genes the analysis used: the cells' totals are
+    over those, whichever genes are selected afterwards (``None``: every gene).
+    """
+
+    __slots__ = ("cols", "kept", "n_file", "n_obs")
+
+    def __init__(self, n_obs: int, n_file: int, cols: np.ndarray | None = None,
+                 kept: np.ndarray | None = None) -> None:
+        self.n_obs, self.n_file = int(n_obs), int(n_file)
+        self.cols = None if cols is None else np.asarray(cols, dtype=np.int64)
+        self.kept = None if kept is None else np.asarray(kept, dtype=bool)
+
+    @property
+    def shape(self) -> tuple[int, int]:
+        return self.n_obs, self.n_file if self.cols is None else int(self.cols.size)
+
+    def select(self, rows: np.ndarray | None, cols: np.ndarray | None) -> _OnFile:
+        """The matrix of the cells at ``rows`` and the genes at ``cols`` (``None``: all)."""
+        n = self.n_obs if rows is None else len(rows)
+        if cols is None:
+            return _OnFile(n, self.n_file, self.cols, self.kept)
+        cols = np.asarray(cols, dtype=np.int64)
+        return _OnFile(n, self.n_file, cols if self.cols is None else self.cols[cols], self.kept)
+
+    def copy(self) -> _OnFile:
+        return self.select(None, None)
+
+    def __repr__(self) -> str:
+        return f"<{self.shape[0]:,} x {self.shape[1]:,} matrix in its file, not in memory>"
+
+    def __getitem__(self, key: Any) -> Any:
+        raise ValueError(_ON_FILE)
+
+    def __array__(self, *args: Any, **kwargs: Any) -> Any:
+        raise ValueError(_ON_FILE)
+
+    def __getattr__(self, name: str) -> Any:
+        # only names the class does not have come here; an AttributeError keeps hasattr() working
+        raise AttributeError(name if name.startswith("__") else f"X has no {name!r}: {_ON_FILE}")
+
 
 def _coerce_x(value: Any) -> Any:
     """Normalise a matrix assigned to ``AnnData.X``.
@@ -18,7 +69,7 @@ def _coerce_x(value: Any) -> Any:
     """
     # A memory-mapped array (a result the Rust core wrote to the project)
     # stays one: its pages load when read.
-    if isinstance(value, (SparseMatrix, DiskMatrix, np.memmap)) or value is None:
+    if isinstance(value, (SparseMatrix, DiskMatrix, _OnFile, np.memmap)) or value is None:
         return value
     if hasattr(value, "tocsr") and hasattr(value, "indptr"):
         return _sparse_from_scipy(value)

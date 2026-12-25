@@ -345,8 +345,8 @@ def _from_analysis(adata: Any, gene_column: str | None, what: str) -> _Input:
     if stored is not None and stored < n:
         group = params.get("groupby", "...")
         value = f"{n}" if disk else "adata.n_vars"
-        note = (f" (the {n:,} genes the analysis kept; adata.n_vars is not that number on a "
-                "disk-backed analysis)" if disk else "")
+        note = (f" (the {n:,} genes the analysis kept; adata.n_vars also counts the genes "
+                "it removed)" if disk else "")
         inp.truncated = f"it holds the top {stored:,} of {n:,} tested genes per group"
         inp.rerun = (f"rerun ps.tl.rank_genes_groups(adata, groupby={group!r}, "
                      f"n_genes={value}){note}")

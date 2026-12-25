@@ -14,11 +14,29 @@ import sys
 
 import polariseq as ps
 import pytest
-from polariseq import _session
+from polariseq import _session, planning
 from polariseq.planning import estimate, max_cells
 from polariseq.resources import Budget, detect_resources
 
 FIXTURE = "tests/data/medium_10kx2k.h5ad"
+
+#: Plans an in-memory run of a file, runs it, and prints the planned and the measured peak (bytes).
+REAL_RUN = """
+import resource, sys
+import polariseq as ps
+ps.set_budget(ram_gb=8, threads=4)
+plan = ps.plan(sys.argv[1], n_hvg=500, n_pcs=20, storage="ram", with_umap=False, verbose=False)
+adata = ps.read_h5ad(sys.argv[1])
+ps.pp.calculate_qc_metrics(adata)
+ps.pp.normalize_total(adata, target_sum=1e4)
+ps.pp.log1p(adata)
+ps.pp.highly_variable_genes(adata, n_top_genes=500, subset=True)
+ps.pp.pca(adata, 20, seed=0)
+ps.pp.neighbors(adata, n_neighbors=15)
+ps.tl.leiden(adata)
+unit = 1 if sys.platform == "darwin" else 1024  # ru_maxrss is in KiB on Linux
+print(plan.peak_bytes, resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * unit)
+"""
 
 _SOURCES = {"psutil", "meminfo", "sysconf", "vm_stat", "estimated"}
 
@@ -219,51 +237,30 @@ class TestCostModel:
 
 class TestAgainstMeasurement:
     def test_plan_matches_a_real_run(self) -> None:
-        """The model must track a measured peak, not just be self-consistent.
+        """The plan of a small file is above the measured peak, and not far above it (issue 16).
 
-        Bound is deliberately loose (within 2x): peak RSS includes allocator
-        behaviour nobody models exactly. The tight agreement is measured on real
-        atlases with the benchmarks of the reproduce branch;
-        this test is here to catch the model drifting away from reality.
+        The run is a process of its own, so nothing an earlier test allocated is
+        in its peak. The plan covers the whole process, imports included, so it
+        is compared with the whole process. The tight agreement is measured on
+        real atlases with the benchmarks of the reproduce branch.
         """
-        # getrusage is POSIX-only; on Windows the rest of this module runs.
-        resource = pytest.importorskip("resource")
-        before = ps.budget()
-        try:
-            ps.set_budget(ram_gb=8, threads=4)
-            predicted = ps.plan(
-                FIXTURE, n_hvg=500, n_pcs=20, storage="ram", with_umap=False, verbose=False
-            )
+        pytest.importorskip("resource")  # getrusage is POSIX-only
+        done = subprocess.run([sys.executable, "-c", REAL_RUN, FIXTURE], capture_output=True,
+                              text=True, check=False)
+        assert done.returncode == 0, done.stderr
+        planned, measured = map(float, done.stdout.splitlines()[-1].split())
+        seen = f"planned {planned / 1e9:.3f} GB, measured {measured / 1e9:.3f} GB"
+        assert planned >= measured, seen  # too low is the dangerous side
+        assert planned < 2.5 * measured, seen
 
-            base = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-            adata = ps.read_h5ad(FIXTURE)
-            ps.pp.calculate_qc_metrics(adata)
-            ps.pp.normalize_total(adata, target_sum=1e4)
-            ps.pp.log1p(adata)
-            ps.pp.highly_variable_genes(adata, n_top_genes=500, subset=True)
-            ps.pp.pca(adata, 20, seed=0)
-            ps.pp.neighbors(adata, n_neighbors=15)
-            measured = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - base
-
-            # ru_maxrss is a process high-water mark, so a later test having
-            # already allocated more makes `measured` meaningless. Only assert
-            # when this run actually moved the mark.
-            if measured > 50_000_000:
-                ratio = predicted.peak_bytes / measured
-                seen = (
-                    f"predicted {predicted.peak_gb:.3f} GB vs measured "
-                    f"{measured / 1e9:.3f} GB (ratio {ratio:.2f})"
-                )
-                # Too low a prediction is the dangerous side: always a failure.
-                assert ratio > 0.4, seen
-                if ratio >= 2.5:
-                    # The fixed terms of the model outweigh a file this small.
-                    pytest.xfail(f"known: plan is too high for tiny files (issue 16): {seen}")
-            assert predicted.limiting_step in {
-                "load", "qc", "hvg", "hvg subset", "pca", "neighbors",
-            }
-        finally:
-            _session._BUDGET = before
+    def test_the_read_of_a_small_file_is_charged_by_its_size(self) -> None:
+        small = estimate(3_000, 30_000, 2_300_000, budget(ram_gb=8), storage="ram")
+        load = next(s for s in small.steps if s.name == "load")
+        assert load.transient < 100_000_000
+        # and the read of an atlas is charged as before
+        big = estimate(1_300_000, 28_000, 2_600_000_000, budget(ram_gb=64), storage="ram")
+        load = next(s for s in big.steps if s.name == "load")
+        assert load.transient >= planning.IN_MEMORY_READ_BYTES
 
 
 class TestPlanApi:
