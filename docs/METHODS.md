@@ -44,7 +44,7 @@ Rust: <a href="../rust/api/polariseq_core/rowblocks/"><code>polariseq_core::rowb
 from mitochondrial, ribosomal and haemoglobin genes, in one pass over the data, in memory or out of core.
 Gene names are matched in any case, so the same defaults work for human and mouse data. The ribosomal
 pattern takes the cytosolic ribosomal proteins and leaves out the RPS6 kinases and the mitochondrial
-ribosome; the haemoglobin pattern takes the globin chains and leaves out names such as `HBEGF`.
+ribosome. The haemoglobin pattern takes the globin chains and leaves out names such as `HBEGF`.
 
 `filter_cells(nmads=...)` sets the limits from the data rather than by hand. A cell is removed when the
 log of its total counts or of its detected genes lies more than `nmads` median absolute deviations from
@@ -87,7 +87,7 @@ curve, and so different genes.
 
 The curve jumps where two genes have the same mean, so the means must match Scanpy's to the last bit.
 Without batches Scanpy takes them as a sum over the cells; with `batch_key` it takes a running mean over
-each gene's nonzero counts in row order, which rounds differently. Polariseq takes the means the same way
+each gene's nonzero counts in row order. The two round differently. Polariseq takes the means the same way
 in each case. With the sum in batch mode, one curve value moved by up to 8 × 10⁻⁴ and 6 of 400 selected
 genes changed.
 
@@ -101,8 +101,8 @@ Three cases differ from Scanpy on purpose or by necessity:
 
 - The running mean follows the order of the rows, so the means match Scanpy's when the rows are in the
   same order.
-- Scanpy computes a dense matrix's batch means another way, which polariseq does not repeat.
-- In a very small batch the local fit can be close to singular. scikit-misc stops there; polariseq keeps
+- Scanpy computes a dense matrix's batch means another way, which Polariseq does not repeat.
+- In a very small batch the local fit can be close to singular. scikit-misc stops there. Polariseq keeps
   the least-squares fit that its pseudo-inverse gives.
 
 Python: [`ps.pp.highly_variable_genes`](api/pp/highly_variable_genes.md) · Rust: <a href="../rust/api/polariseq_core/hvg_v3/"><code>polariseq_core::hvg_v3</code></a>, <a href="../rust/api/polariseq_core/loess/"><code>polariseq_core::loess</code></a>
@@ -113,7 +113,7 @@ Python: [`ps.pp.highly_variable_genes`](api/pp/highly_variable_genes.md) · Rust
 
 The expected count of a gene in a cell is the gene's total times the cell's total over the total of all
 counts. The residual is the observed count minus the expected one, divided by the standard deviation of a
-negative binomial with that mean, sqrt(mu + mu²/theta), and clipped to ±clip. `theta` is 100 by default;
+negative binomial with that mean, sqrt(mu + mu²/theta), and clipped to ±clip. `theta` is 100 by default, and
 `theta=np.inf` gives the Poisson model.
 
 `flavor="pearson_residuals"` ranks genes by the variance of their residuals. The full residual matrix is
@@ -170,7 +170,7 @@ Python: [`ps.pp.harmony_integrate`](api/pp/harmony_integrate.md) · Rust: <a hre
 *Based on Dong, Moses and Li (2011), as pynndescent implements it.*
 
 Finds each cell's nearest neighbors approximately, which is far faster than comparing every pair of
-cells. It is used above 10,000 cells; smaller datasets use an exact search. Memory stays within the
+cells. It is used above 10,000 cells. Smaller datasets use an exact search. Memory stays within the
 budget, and the graph is the same at any thread count.
 
 Python: [`ps.pp.neighbors`](api/pp/neighbors.md) · Rust: <a href="../rust/api/polariseq_core/nndescent/"><code>polariseq_core::nndescent</code></a>
@@ -203,7 +203,7 @@ Python: [`ps.tl.paris`](api/tl/paris.md) · Rust: <a href="../rust/api/polariseq
 
 Draws the cells in two dimensions so that neighbors in the graph stay close. The graph UMAP needs is
 built once and shared by its two stages, the starting layout and the optimization. The optimization
-runs on all threads; `deterministic=True` runs it on one thread, giving the same layout every time.
+runs on all threads. `deterministic=True` runs it on one thread, giving the same layout every time.
 
 Python: [`ps.tl.umap`](api/tl/umap.md) · Rust: <a href="../rust/api/polariseq_core/umap/"><code>polariseq_core::umap</code></a>
 
@@ -240,7 +240,7 @@ Python: [`ps.pp.scrublet`](api/pp/scrublet.md) · Rust: <a href="../rust/api/pol
 
 Compares each cluster with the other cells, or with one chosen cluster, gene by gene, and adjusts the
 p-values over all genes. The t-test takes its p-values from the t distribution with Welch's degrees of
-freedom; the rank-sum test uses the normal approximation, with an optional correction for ties. Log fold
+freedom. The rank-sum test uses the normal approximation, with an optional correction for ties. Log fold
 changes are those Scanpy reports: log2 of the ratio of the group means of `expm1` of the data.
 
 The t-test needs only per-cluster sums, so one pass over the data is enough. Ranks need every value of a
@@ -286,8 +286,8 @@ them. The results match edgeR's and limma's: the same genes, with p-values withi
 generated datasets. The raw counts are read once, from memory or from the store on disk.
 
 With `covariates`, the linear model of each cell type also holds properties of the samples, as in
-limma's `model.matrix(~ sex + age + condition)`. A numeric column enters as one number; any other
-column as one indicator for each value after the first. The expression filter still groups the samples
+limma's `model.matrix(~ sex + age + condition)`. A numeric column enters as one number. Any other
+column enters as one indicator for each value after the first. The expression filter still groups the samples
 by condition. A column that adds nothing in a cell type is left out there, and a condition that cannot
 be told apart from the covariates or replicates is not tested. Log fold changes, t statistics and
 p-values match limma's within 1e-11 on generated datasets.
@@ -302,13 +302,13 @@ et al. 2014) and moderated t-tests (Smyth 2004; Phipson et al. 2016). Transcript
 genes after Soneson, Love and Robinson (2015).*
 
 For count tables of bulk samples. Genes with too few counts for the design are removed, as edgeR's
-`filterByExpr` does; library sizes are summed again over the genes kept and scaled by TMM. With
-`method="voom"` a first fit gives each gene's residual spread, a lowess curve of that spread against the
+`filterByExpr` does. Library sizes are summed again over the genes kept and scaled by TMM. With
+`method="voom"`, a first fit gives each gene's residual spread. A lowess curve of that spread against the
 mean log count gives every count a precision weight, and the weighted linear model is fitted. With
 `method="trend"` the model is fitted to log-CPM values and the prior variance follows the mean expression.
 Both end with limma's moderated t-test and Benjamini-Hochberg adjustment within each comparison. The
 span of voom's curve is chosen from the number of genes tested by the rule limma documents for
-`chooseLowessSpan`, which is the default of `voom` in limma 3.68; `span=0.5` gives the fixed span.
+`chooseLowessSpan`, which is the default of `voom` in limma 3.68. `span=0.5` gives the fixed span.
 
 On generated data the results were compared with edgeR 4.10.5 and limma 3.68.5. For a paired design
 (12 samples, 6,692 genes tested) voom kept the same genes, log2 fold changes and t statistics agreed within
@@ -322,7 +322,7 @@ tests. To compare the two, write the design so that the comparison is a coeffici
 
 For salmon and kallisto files, `lengthScaledTPM` multiplies each gene's TPM by its mean transcript length
 over the samples and scales each sample to its number of estimated reads, as tximport's manual describes that
-option. A gene's length in a sample is the mean of its transcripts' lengths weighted by TPM; samples in which
+option. A gene's length in a sample is the mean of its transcripts' lengths weighted by TPM. Samples in which
 the gene has no TPM are left out of its average, which is our own choice. The counts have not been compared
 with tximport's output.
 
@@ -344,20 +344,20 @@ set, in proportion to the absolute statistic to the power `exponent`, and falls 
 The null of a set of *k* genes is the score of random sets of *k* genes. The normalized score is the score
 divided by the mean of the null scores of the same sign. With `permutations` random sets the p-value is
 (sets at least as extreme + 1) / (sets of the same sign + 1). Where the multilevel estimate has the smaller
-expected error it is used instead, down to 10⁻⁵⁰; a p-value at that floor means 10⁻⁵⁰ or smaller. The rule
+expected error it is used instead, down to 10⁻⁵⁰. A p-value at that floor means 10⁻⁵⁰ or smaller. The rule
 that chooses between the two estimates and their expected errors are those of fgsea (MIT).
 
 ORA takes the genes with an adjusted p-value of at most `max_adj_p` and asks for the probability that a
 random draw of as many genes holds at least as many of the set. The draw is from the genes tested, not from
 the genome.
 
-P-values of both are adjusted by Benjamini-Hochberg over the sets tested within each comparison; with
-`direction="separate"` the up and down lists of a comparison are adjusted together. Both tests treat genes
+P-values of both are adjusted by Benjamini-Hochberg over the sets tested within each comparison. With
+`direction="separate"`, the up and down lists of a comparison are adjusted together. Both tests treat genes
 as independent. Genes of one pathway are often correlated, so the p-values are too small for such sets.
 
 On generated data, scores matched `fgsea::calcGseaStat` of fgsea 1.38.0 within 10⁻¹⁵. Over 300 seeds
 and 21 sets, mean normalized scores were within 0.0043 of fgsea's and mean log₁₀ p-values within 0.155. The
-largest differences were at p-values near 10⁻²³, where ours were slightly larger; above about 10⁻⁹ they were
+largest differences were at p-values near 10⁻²³, where ours were slightly larger. Above about 10⁻⁹ they were
 at most 0.04. Against exact values, the mean log₁₀ p-value was within 0.034 down to about 10⁻⁹, but too low by
 0.29 at 10⁻²⁷ and 0.64 at 10⁻³³, so read p-values that small as orders of magnitude. The p-values of six
 sets of 6 from 30 genes were within 1.4 standard errors of the values from counting all 593,775 sets. ORA
@@ -375,7 +375,7 @@ zero included. The shares are transformed, either to log odds after adding 0.5 t
 (`"logit"`) or to the arcsine of their square root (`"asin"`), and each cell type is fitted with the
 design used for pseudobulk testing. The variances of the cell types are moderated toward a common
 value, without a trend on the mean. The moderation is ordinary, not robust, empirical Bayes.
-Each condition is tested against the reference; propeller tests more than two groups together (ANOVA).
+Each condition is tested against the reference. propeller tests more than two groups together (ANOVA).
 Benjamini–Hochberg adjustment runs over the cell
 types of each condition. The results match those of limma's `lmFit` and `eBayes` on the same
 transformed shares within 1e-11 on generated datasets.

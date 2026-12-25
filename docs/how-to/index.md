@@ -1,7 +1,8 @@
 # How-to guides
 
 Each guide does one task, for when you know what you want to do. A first analysis from start to end is
-in [Getting started](../QUICKSTART.md).
+in [Getting started](../QUICKSTART.md). If you are not sure which method to use, read
+[Choose the methods](choosing-methods.md).
 
 **Data and memory**
 

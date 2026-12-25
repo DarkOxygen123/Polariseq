@@ -306,8 +306,42 @@ def crates():
     return fig
 
 
+def pipeline():
+    """The analysis: single-cell and bulk data end in the same comparison."""
+    fig, ax = canvas(104, 47)
+    w, h = 17, 9
+    xs = [1 + 21.25 * i for i in range(5)]
+    top, mid, low = 35, 19, 3
+    boxes = [
+        (0, top, "Cell counts", "h5ad, 10x", "off"),
+        (1, top, "Quality control", "cells, doublets", "data"),
+        (2, top, "Normalization", "genes, PCA", "data"),
+        (3, top, "Neighbor graph", "batches corrected", "data"),
+        (4, top, "Layout", "UMAP, trajectories", "note"),
+        (3, mid, "Clusters", "markers, cell types", "note"),
+        (0, low, "Bulk counts", "samples by genes", "off"),
+        (3, low, "Conditions", "samples compared", "note"),
+        (4, low, "Pathways", "GSEA, ORA", "note"),
+    ]
+    for col, y, name, what, color in boxes:
+        rounded(ax, xs[col], y, w, h, tint(color, 0.16))
+        text(ax, xs[col] + w / 2, y + 5.9, name, size=8, color="ink", bold=True)
+        text(ax, xs[col] + w / 2, y + 2.7, what, size=7)
+
+    def arrow(start, end):
+        ax.annotate("", xy=end, xytext=start,
+                    arrowprops={"arrowstyle": "-|>", "color": T["off"], "lw": 1.1,
+                                "shrinkA": 0, "shrinkB": 0, "mutation_scale": 8})
+
+    for y, a, b in [(top, 0, 1), (top, 1, 2), (top, 2, 3), (top, 3, 4), (low, 0, 3), (low, 3, 4)]:
+        arrow((xs[a] + w + 0.5, y + h / 2), (xs[b] - 0.5, y + h / 2))
+    for upper, lower in [(top, mid), (mid, low)]:
+        arrow((xs[3] + w / 2, upper - 0.5), (xs[3] + w / 2, lower + h + 0.5))
+    return fig
+
+
 DIAGRAMS = {"anndata": anndata, "csr": csr, "store": store, "rowblocks": rowblocks,
-            "views": views, "crates": crates}
+            "views": views, "crates": crates, "pipeline": pipeline}
 
 
 def main() -> None:

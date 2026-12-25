@@ -48,6 +48,7 @@ nav:
       - Every command, on one dataset: getting-started/every-command.ipynb
   - How-to guides:
       - how-to/index.md
+      - Choose the methods: how-to/choosing-methods.md
       - Analyze a dataset larger than memory: how-to/large-data.md
       - Set the memory and threads: how-to/memory-and-threads.md
       - Read several files as one dataset: how-to/several-files.md
@@ -92,6 +93,7 @@ nav:
       - Memory and planning: background/memory.md
       - Out-of-core analysis: background/out-of-core.md
       - Reproducible results: background/reproducibility.md
+      - Bulk RNA-seq testing: background/bulk-rna-seq.md
       - Methods: METHODS.md
   - Rust: rust/index.md
   - Changelog: changelog.md

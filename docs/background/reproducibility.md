@@ -19,7 +19,7 @@ same result.
 A step that passes over the cells splits them into blocks and gives each block to a free thread. The
 blocks finish in any order, but their partial results are combined in block order. Sums of decimal
 numbers depend on the order they are added in, so a fixed order gives the same result at any number of
-threads: the neighbor graph and the Leiden clusters are the same with 4 threads or 64.
+threads. The neighbor graph and the Leiden clusters are the same with 4 threads or 64.
 
 UMAP's default layout runs in parallel and differs slightly from run to run, as umap-learn's does.
 `ps.tl.umap(adata, deterministic=True)` runs it on one thread, giving the same layout every time.
@@ -32,7 +32,7 @@ so that two runs read the data in the same blocks.
 ## The defaults
 
 `ps.set_workflow("scanpy")` switches the defaults to Scanpy's own steps, for a step-by-step comparison
-with Scanpy; `ps.workflow()` says which defaults are in force. Record it with the version
+with Scanpy. `ps.workflow()` says which defaults are in force. Record it with the version
 (`ps.__version__`) when you report an analysis.
 
 See also: [Set the memory and threads](../how-to/memory-and-threads.md),
