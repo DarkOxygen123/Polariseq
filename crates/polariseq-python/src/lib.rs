@@ -1604,6 +1604,8 @@ fn _polariseq(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(compare::group_means, m)?)?;
     m.add_function(wrap_pyfunction!(compare::marker_scores, m)?)?;
     m.add_function(wrap_pyfunction!(hvg::hvg_seurat_v3, m)?)?;
+    m.add_function(wrap_pyfunction!(hvg::hvg_pearson_residuals, m)?)?;
+    m.add_function(wrap_pyfunction!(hvg::pearson_residuals, m)?)?;
     m.add_function(wrap_pyfunction!(hvg::loess_fit, m)?)?;
     m.add_function(wrap_pyfunction!(pca_dense, m)?)?;
     m.add_function(wrap_pyfunction!(pca_sparse, m)?)?;

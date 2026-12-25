@@ -35,7 +35,7 @@ def raw_counts(adata: Any) -> dict[str, Any]:
     X = adata.X
     if _is_disk(X):
         return {"source": X}  # the store's raw counts, under any normalization
-    if "normalize" not in adata.uns and "log1p" not in adata.uns:
+    if not any(k in adata.uns for k in ("normalize", "log1p", "pearson_residuals_normalization")):
         if not _is_sparse(X):
             X = SparseMatrix.from_dense(np.ascontiguousarray(X, dtype=np.float32))
         return {"source": X}

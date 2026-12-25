@@ -28,6 +28,25 @@ ps.pp.highly_variable_genes(adata, n_top_genes=2000, flavor="seurat_v3", batch_k
 `var["highly_variable_nbatches"]` says in how many samples each gene made the top 2,000.
 `flavor="seurat_v3_paper"` orders by that count first, as the Seurat v3 paper does.
 
+## Analytic Pearson residuals
+
+This method (Lause et al. 2021, Genome Biology) selects genes from the raw counts and also normalizes
+them, in place of `normalize_total` and `log1p`. Select the genes first, then compute the residuals:
+
+```python
+ps.pp.highly_variable_genes(adata, n_top_genes=2000, flavor="pearson_residuals", subset=True)
+ps.pp.normalize_pearson_residuals(adata)
+ps.pp.pca(adata)
+```
+
+`normalize_pearson_residuals` replaces the matrix with a dense one, cells × genes, 4 bytes per value. It
+refuses a matrix larger than the memory budget, which is why the genes are selected first. It needs raw
+counts in the matrix.
+
+Gene selection takes `batch_key`, `theta` and `clip`. With `batch_key`, `clip=None` clips each batch at
+the square root of its own cell count. Scanpy reuses the first batch's value, so pass `clip` when you
+compare the two.
+
 ## Keep genes you need
 
 ```python
@@ -43,4 +62,5 @@ without `batch_key`, so the same genes are selected. Two genes with exactly the 
 by one place. The details are in [Methods](../METHODS.md#seurat-v3-gene-selection).
 
 See also: [`ps.pp.highly_variable_genes`](../api/pp/highly_variable_genes.md),
+[`ps.pp.normalize_pearson_residuals`](../api/pp/normalize_pearson_residuals.md),
 [Correct for batches](batches.md).

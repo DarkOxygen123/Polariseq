@@ -107,6 +107,43 @@ Three cases differ from Scanpy on purpose or by necessity:
 
 Python: [`ps.pp.highly_variable_genes`](api/pp/highly_variable_genes.md) · Rust: <a href="../rust/api/polariseq_core/hvg_v3/"><code>polariseq_core::hvg_v3</code></a>, <a href="../rust/api/polariseq_core/loess/"><code>polariseq_core::loess</code></a>
 
+### Analytic Pearson residuals
+
+*Lause, Berens & Kobak (2021), Genome Biology, as Scanpy implements it in `scanpy.experimental.pp`.*
+
+The expected count of a gene in a cell is the gene's total times the cell's total over the total of all
+counts. The residual is the observed count minus the expected one, divided by the standard deviation of a
+negative binomial with that mean, sqrt(mu + mu²/theta), and clipped to ±clip. `theta` is 100 by default;
+`theta=np.inf` gives the Poisson model.
+
+`flavor="pearson_residuals"` ranks genes by the variance of their residuals. The full residual matrix is
+dense, so it is not built. A zero count's residual depends only on the cell's total, so cells with the same
+total are handled together to get each gene's sums as if all its counts were zero. A second pass over the
+stored counts corrects those sums for the nonzero ones. The result is exact and does not depend on the
+number of threads. With `batch_key`, each batch is ranked on its own, and genes are ordered by the number
+of batches where they make the top `n_top_genes`, then by their median rank there.
+
+`ps.pp.normalize_pearson_residuals` replaces the matrix with the residuals, as dense float32. The sums are
+taken over the genes in the matrix, so it is run after gene selection. A matrix larger than the memory
+budget is refused.
+
+On the 10,000-cell test file, against Scanpy 1.12.3, every residual variance agrees within 10⁻¹³
+relative and the 400 selected genes and their ranks are the same, with and without three batches, in
+memory and out of core. Normalized values equal Scanpy's exact ones rounded to float32 when Scanpy is
+given float64 counts. Given float32 counts, Scanpy rounds on the way and the two differ by up to
+2.2 × 10⁻⁷ relative.
+
+Differences from Scanpy:
+
+- With `clip=None` and a `batch_key`, Scanpy sets the clip to the square root of the cell count of the
+  first batch in sorted order and uses it for every later batch. Polariseq clips each batch at the square
+  root of its own cell count, so results do not depend on batch names. Pass `clip` to get the same
+  numbers from both.
+- A cell with no counts, or a gene with no counts, has an expected count of zero. Scanpy divides zero by
+  zero in that case and returns NaN. Polariseq gives a residual of 0.
+
+Python: [`ps.pp.highly_variable_genes`](api/pp/highly_variable_genes.md), [`ps.pp.normalize_pearson_residuals`](api/pp/normalize_pearson_residuals.md) · Rust: <a href="../rust/api/polariseq_core/hvg_pearson/"><code>polariseq_core::hvg_pearson</code></a>
+
 ### Randomized PCA
 
 *Based on Halko, Martinsson and Tropp (2011), with block Krylov iteration (Musco and Musco 2015).*

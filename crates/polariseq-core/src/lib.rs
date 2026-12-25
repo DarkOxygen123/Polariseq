@@ -106,6 +106,7 @@ pub mod doublets;
 pub mod file_matrix;
 pub mod harmony;
 pub mod hierarchy;
+pub mod hvg_pearson;
 pub mod hvg_v3;
 mod leiden;
 pub mod loess;

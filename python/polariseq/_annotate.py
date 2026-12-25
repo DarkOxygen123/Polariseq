@@ -88,7 +88,8 @@ def _scoring_matrix(adata: Any) -> tuple[str, Any, list[str], str]:
                 names = _all_gene_names(adata)
         except Exception:  # noqa: BLE001  (moved or unreadable: fall back to the matrix held)
             raw, names = None, current
-    if raw is None and "normalize" not in adata.uns and "log1p" not in adata.uns:
+    if raw is None and not any(k in adata.uns for k in ("normalize", "log1p",
+                                                        "pearson_residuals_normalization")):
         raw = X  # still counts: no step has normalized them
     if raw is None:
         logged = "log1p" in adata.uns
