@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Gene-set enrichment.** `ps.tl.gsea` (preranked GSEA) and `ps.tl.ora` (hypergeometric over-representation)
+  read the table of `ps.bulk.compare`, `ps.tl.compare_conditions`, `ps.get.markers`, DESeq2, edgeR or limma,
+  or an analysis after `ps.tl.rank_genes_groups`, and test every comparison on its own. The MSigDB Hallmark
+  sets for human and mouse ship with the package (`ps.gene_sets`), and GMT files or a dict work too. New plots
+  `ps.pl.enrichment` and `ps.pl.gsea_curve`. Inputs that cannot answer the question, such as a marker table
+  with only its top genes, raise an error. On generated data the enrichment scores match fgsea 1.38.0 and ORA
+  matches R's `phyper`. See the how-to "Find the pathways that change".
+
 - **Bulk RNA-seq from count tables.** `ps.bulk` reads count tables (csv or tsv, featureCounts, salmon,
   kallisto, DataFrames) with a sample sheet matched by name, reports per-sample quality and a PCA, and
   tests genes between groups with limma-voom or limma-trend: `ps.bulk.compare(data, "~ batch + condition",

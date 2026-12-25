@@ -27,7 +27,7 @@ NAMESPACES = [
          ("Planning", ["plan", "max_cells"]),
          ("Reading and loading", ["read_h5ad", "read_10x_h5", "read_10x_mtx", "load"]),
          ("The whole analysis in one call", ["process_diskbacked"]),
-         ("Marker databases", ["marker_table"]),
+         ("Marker tables and gene sets", ["marker_table", "gene_sets"]),
          ("Installation", ["get_build_info"]),
      ]),
     ("data", "The data object", "What `ps.read_h5ad` returns. Subset it with `adata[cells]` or "
@@ -50,6 +50,7 @@ NAMESPACES = [
                                     "annotate"]),
         ("Trajectories", ["paga", "dpt"]),
         ("Comparisons", ["compare_conditions", "compare_proportions", "compare_analyses"]),
+        ("Gene-set enrichment", ["gsea", "ora"]),
     ]),
     ("get", "ps.get", "Tables taken out of an analysis.", "_Get", "ps.get.", [
         ("Tables", ["markers", "pseudobulk"]),
@@ -69,6 +70,7 @@ NAMESPACES = [
                                "cluster_sizes"]),
          ("Conditions", ["volcano", "fold_changes"]),
          ("Bulk RNA-seq", ["ma", "sample_pca", "mean_variance"]),
+         ("Gene-set enrichment", ["enrichment", "gsea_curve"]),
          ("Quality control", ["qc_distributions", "scatter_qc", "highly_variable_genes",
                               "pca_variance_ratio", "scrublet_score_distribution"]),
          ("A whole run", ["overview", "overview_data"]),

@@ -20,6 +20,7 @@ All v1/v2 signatures keep working; new attributes are keyword-only adds.
 
 from __future__ import annotations
 
+import textwrap
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -3315,3 +3316,441 @@ def compare_analyses(analyses: dict, key: str = "leiden", *, basis: str = "X_uma
         plt.show()
     return axes
 
+
+
+# ---------------------------------------------------------------------------
+# Gene-set enrichment
+# ---------------------------------------------------------------------------
+
+def _set_labels(names: list, width: int = 34) -> list[str]:
+    """Set names short enough for an axis: a shared ``HALLMARK_`` prefix and the
+    underscores dropped, two lines at most. A longer name keeps its start and its
+    end, where names such as ``..._UP`` and ``..._DOWN`` differ."""
+    names = [str(n) for n in names]
+    strip = bool(names) and all(n.startswith("HALLMARK_") for n in names)
+
+    def two_lines(name: str) -> str:
+        lines = textwrap.wrap(name, width)
+        if len(lines) <= 2:
+            return "\n".join(lines)
+        tail = textwrap.wrap(name[::-1], width - 1)[0][::-1]
+        return f"{lines[0]}\n…{tail}"
+
+    return [two_lines((n[9:] if strip else n).replace("_", " ")) for n in names]
+
+
+def _short(text: str, width: int = 28) -> str:
+    """At most ``width`` characters, cut in the middle: the end of a comparison's
+    label (a condition, ``up`` or ``down``) tells it from its neighbours."""
+    if len(text) <= width:
+        return text
+    tail = (width - 1) * 2 // 5
+    return text[:width - 1 - tail] + "…" + text[-tail:]
+
+
+def _enrichment_columns(result: Any) -> tuple[str, list, str]:
+    """``(value column, comparison columns, method)`` of a gsea or ora result."""
+    if not isinstance(result, pd.DataFrame) or "set" not in result or "adj_p_value" not in result \
+            or not ({"nes", "fold_enrichment"} & set(result.columns)):
+        raise ValueError("ps.pl.enrichment draws the table ps.tl.gsea or ps.tl.ora returns")
+    method, value = ("gsea", "nes") if "nes" in result else ("ora", "fold_enrichment")
+    return value, list(result.columns[:list(result.columns).index("set")]), method
+
+
+def _comparison_labels(result: pd.DataFrame, keys: list) -> tuple[np.ndarray, list]:
+    """A label for each row, from the key columns that tell rows apart, and the
+    values all rows share."""
+    if not keys:
+        return np.full(len(result), "", dtype=object), []
+    varying = [k for k in keys if result[k].astype(str).nunique() > 1]
+    shared = [str(result[k].iloc[0]) for k in keys if k not in varying]
+    use = varying or keys[:1]
+    labels = result[use].astype(str).agg(", ".join, axis=1) if len(use) > 1 \
+        else result[use[0]].astype(str)
+    return labels.to_numpy(dtype=object), shared if varying else shared[1:]
+
+
+def _marker_area(padj: Any) -> np.ndarray:
+    """Dot area from an adjusted p-value: -log10, capped at 10."""
+    strength = np.clip(-np.log10(np.maximum(np.asarray(padj, dtype=float), 1e-300)), 0, 10)
+    return (12 + 11 * np.nan_to_num(strength)) * _THEME["point_scale"]
+
+
+def _size_legend(ax, anchor: tuple, loc: str, ncols: int = 1) -> None:
+    from matplotlib.lines import Line2D
+    handles = [Line2D([], [], linestyle="none", marker="o", markerfacecolor=_c("text_sub"),
+                      markeredgecolor="none", markersize=float(np.sqrt(_marker_area(p))),
+                      label=label)
+               for p, label in ((0.05, "0.05"), (1e-3, "0.001"), (1e-10, "≤1e-10"))]
+    _legend(ax, handles=handles, title="adjusted p", frameon=False, loc=loc,
+            bbox_to_anchor=anchor, fontsize=_THEME["legend"], title_fontsize=_THEME["legend"],
+            ncols=ncols, labelspacing=0.9, borderaxespad=0.0, handletextpad=0.4)
+
+
+def _figure_heading(fig, title: str | None, note: str | None) -> None:
+    """Title over the figure's left edge and the note under it, both placed by
+    the constrained layout."""
+    if title:
+        fig.suptitle(title, x=0.01, ha="left", fontsize=_THEME["title"], color=_c("text"))
+    if note:
+        fig.supxlabel(note, x=0.01, ha="left", fontsize=_THEME["tick"], color=_c("text_sub"))
+
+
+def enrichment(result: Any, *, kind: str = "dot", n: int = 10, max_adj_p: float = 0.05,
+               ax: Any | None = None, show: bool = True, save: str | None = None, **kw) -> Any:
+    """The top gene sets of each comparison, from ``tl.gsea`` or ``tl.ora``.
+
+    The ``n`` sets with the smallest adjusted p-values of each comparison are
+    drawn. With one comparison, each dot is a set placed at its normalized
+    enrichment score (GSEA) or fold enrichment (ORA). With several, sets are
+    rows and comparisons columns, colored by that value. Larger dots have smaller
+    adjusted p-values; hollow ones are above ``max_adj_p``. A column with no dot
+    for a set means the set was not tested there or has no gene in the list.
+    ``kind="bar"`` draws one panel of bars per comparison.
+
+    Args:
+        result: The table ``ps.tl.gsea`` or ``ps.tl.ora`` returns, or part of it.
+        kind: ``"dot"`` or ``"bar"``.
+        n: Sets taken from each comparison.
+        max_adj_p: Adjusted p-value up to which a set is drawn filled.
+        ax: Axis to draw into (not with ``kind="bar"`` and several comparisons).
+        show: Show the figure.
+        save: Path to save the figure to.
+
+    Returns:
+        The Matplotlib axis, or the list of axes of a bar plot with several comparisons.
+
+    Examples:
+        ```python
+        ps.pl.enrichment(res)
+        ps.pl.enrichment(res, kind="bar", n=5)
+        ```
+
+    See also:
+        ``ps.tl.gsea``, ``ps.tl.ora``, ``ps.pl.gsea_curve``.
+    """
+    if kind not in ("dot", "bar"):
+        raise ValueError(f"kind must be 'dot' or 'bar', not {kind!r}")
+    value, keys, method = _enrichment_columns(result)
+    table = result.reset_index(drop=True)
+    if not len(table):
+        raise ValueError("ps.pl.enrichment: the result holds no set with a value to draw")
+    labels, shared = _comparison_labels(table, keys)
+    table = table.assign(_group=labels)
+    usable = table[table["adj_p_value"].notna() & table[value].notna()]
+    if "overlap" in usable:
+        usable = usable[usable["overlap"] > 0]
+    if not len(usable):
+        raise ValueError("ps.pl.enrichment: the result holds no set with a value to draw")
+    groups = list(dict.fromkeys(usable["_group"]))
+    ranked = usable.assign(_size=-usable[value].abs()).sort_values(
+        ["adj_p_value", "_size", "set"], kind="stable")
+    tops = {g: ranked[ranked["_group"] == g].head(n) for g in groups}
+
+    plt = _plt()
+    t = _THEME
+    gsea_ = method == "gsea"
+    xlabel = "normalized enrichment score" if gsea_ else "fold enrichment"
+    title = kw.pop("title", "gene set enrichment" if gsea_ else "over-represented gene sets")
+    note = f"filled: adjusted p ≤ {max_adj_p:g}"
+    if shared:
+        note = f"{', '.join(shared)} · {note}"
+    subtitle = kw.pop("subtitle", note)
+    caption = kw.pop("caption", None)
+    cmap = kw.pop("cmap", None) or _role_cmap("div" if gsea_ else "seq")
+    top_value = float(usable[value].abs().max()) or 1.0
+    vmin, vmax = (-top_value, top_value) if gsea_ else (0.0, top_value)
+    dpi = kw.pop("dpi", t["dpi"])
+    figsize = kw.pop("figsize", None)
+    single = len(groups) == 1
+
+    if kind == "bar":
+        heights = [len(tops[g]) for g in groups]
+        if ax is not None and not single:
+            raise ValueError("ps.pl.enrichment: kind='bar' draws one panel per comparison, so it "
+                             "takes ax only for a single comparison")
+        own = ax is None
+        if own:
+            fig, axes = _subplots(
+                plt, len(groups), 1, squeeze=False, sharex=True,
+                figsize=figsize or (6.4, sum(0.27 * h + 0.45 for h in heights) + 0.9),
+                gridspec_kw={"height_ratios": [h + 1 for h in heights]},
+                dpi=dpi, layout="constrained")
+            axes = list(axes[:, 0])
+        else:
+            fig, axes = ax.figure, [ax]
+        for panel, g in zip(axes, groups, strict=True):
+            sub = tops[g]
+            if gsea_:
+                sub = sub.sort_values(value, ascending=False, kind="stable")
+            y = np.arange(len(sub))
+            v = sub[value].to_numpy(dtype=float)
+            colors = [_c("accent_2") if x > 0 and gsea_ else _c("accent") for x in v]
+            sig = (sub["adj_p_value"] <= max_adj_p).to_numpy()
+            _apply_axes_style(panel, frame=True, grid="x")
+            panel.barh(y, v, height=0.7, edgecolor=colors, linewidth=t["linewidth"],
+                       color=[c if s else "none" for c, s in zip(colors, sig, strict=True)])
+            panel.set_yticks(y)
+            panel.set_yticklabels(_set_labels(list(sub["set"])), fontsize=t["tick"],
+                                  color=_c("text"))
+            panel.tick_params(axis="y", length=0)
+            panel.spines["left"].set_visible(False)
+            panel.set_ylim(len(sub) - 0.4, -0.6)
+            if gsea_:
+                panel.axvline(0, color=_c("spine"), linewidth=t["linewidth"])
+            if not single:
+                panel.set_title(_short(g, 50), loc="left", fontsize=t["label"], color=_c("text"))
+        axes[-1].set_xlabel(xlabel, fontsize=t["label"], color=_c("text"))
+        if gsea_:
+            axes[-1].set_xlim(vmin * 1.05, vmax * 1.05)
+        if single:
+            _heading(axes[0], title, subtitle)
+        else:
+            _figure_heading(fig, title, subtitle)
+        _caption(axes[-1], caption)
+        _save(fig, save)
+        if show and own:
+            plt.show()
+        return axes[0] if single else axes
+
+    from matplotlib.cm import ScalarMappable
+    from matplotlib.colors import Normalize
+    norm = Normalize(vmin, vmax)
+    if single:
+        sub = tops[groups[0]].sort_values(value, ascending=False, kind="stable")
+        sets = list(sub["set"])
+    else:
+        # rows: the union of the top sets, those of one comparison next to each other
+        order = list(dict.fromkeys(s for g in groups for s in tops[g]["set"]))
+        matrix = usable.pivot_table(index="set", columns="_group", values=value, sort=False)
+        matrix = matrix.reindex(index=order, columns=groups)
+        lead = matrix.fillna(0.0).abs().to_numpy().argmax(axis=1)
+        signed = matrix.fillna(0.0).to_numpy()[np.arange(len(order)), lead]
+        sets = [order[i] for i in np.lexsort((-signed, lead))]
+    rows = {s: i for i, s in enumerate(sets)}
+
+    own = ax is None
+    if own:
+        width = 6.4 if single else 3.6 + 0.42 * len(groups)
+        fig, ax = _subplots(plt, figsize=figsize or (width, max(0.25 * len(sets) + 1.5, 3.4)),
+                            dpi=dpi, layout="constrained")
+    else:
+        fig = ax.figure
+    _apply_axes_style(ax, frame=True, grid="both" if not single else "y")
+    for j, g in enumerate(groups):
+        sub = usable[(usable["_group"] == g) & usable["set"].isin(rows)]
+        sub = sub.drop_duplicates("set")
+        if not len(sub):
+            continue
+        x = sub[value].to_numpy(dtype=float) if single else np.full(len(sub), j)
+        y = np.array([rows[s] for s in sub["set"]])
+        colors = cmap(norm(sub[value].to_numpy(dtype=float)))
+        sig = (sub["adj_p_value"] <= max_adj_p).to_numpy()
+        area = _marker_area(sub["adj_p_value"])
+        # a thin outline keeps a pale dot (a value near the middle of the map) visible
+        ax.scatter(x[sig], y[sig], s=area[sig], c=colors[sig], edgecolors=_c("text_sub"),
+                   linewidths=0.4, zorder=3)
+        ax.scatter(x[~sig], y[~sig], s=area[~sig], facecolors="none", edgecolors=colors[~sig],
+                   linewidths=1.1, zorder=3)
+    ax.set_yticks(range(len(sets)))
+    ax.set_yticklabels(_set_labels(sets), fontsize=t["tick"], color=_c("text"))
+    ax.set_ylim(len(sets) - 0.4, -0.6)
+    ax.tick_params(length=0)
+    for side in ("left", "bottom"):
+        ax.spines[side].set_visible(single and side == "bottom")
+    if single:
+        if gsea_:
+            ax.axvline(0, color=_c("spine"), linewidth=t["linewidth"], zorder=1)
+        ax.margins(x=0.1)
+        ax.set_xlabel(xlabel, fontsize=t["label"], color=_c("text"))
+    else:
+        ax.set_xlim(-0.6, len(groups) - 0.4)
+        ax.set_xticks(range(len(groups)))
+        ax.set_xticklabels([_short(g) for g in groups], rotation=40, ha="right",
+                           rotation_mode="anchor", fontsize=t["tick"], color=_c("text"))
+    bar = fig.colorbar(ScalarMappable(norm=norm, cmap=cmap), ax=ax, shrink=0.45, anchor=(0.0, 1.0),
+                       aspect=14, fraction=0.06, pad=0.03)
+    bar.outline.set_visible(False)
+    bar.ax.tick_params(labelsize=t["tick"] - 0.5, colors=_c("text_sub"), length=2)
+    bar.set_label("NES" if gsea_ else "fold enrichment", fontsize=t["tick"],
+                  color=_c("text_sub"))
+    _size_legend(ax, (1.03, 0.0), "lower left")
+    if single:
+        _heading(ax, title, subtitle)
+    elif own:     # a narrow matrix has no room for a heading over its axis
+        _figure_heading(fig, title, subtitle)
+    else:
+        _heading(ax, title, subtitle)
+    _caption(ax, caption)
+    _save(fig, save)
+    if show and own:
+        plt.show()
+    return ax
+
+
+def _running_sum(stats: np.ndarray, hits: np.ndarray, exponent: float) -> np.ndarray:
+    """The weighted Kolmogorov-Smirnov running sum of GSEA over a ranking sorted
+    downwards: up by a member's share of the members' ``|stat| ** exponent``,
+    down by an equal step at every other gene."""
+    weight = np.abs(stats[hits]) ** exponent
+    total = weight.sum()
+    step = np.full(len(stats), -1.0 / (len(stats) - len(hits)))
+    step[hits] = weight / total if total > 0 else 1.0 / len(hits)
+    return np.cumsum(step)
+
+
+def gsea_curve(data: Any, set_name: str, sets: Any = "hallmark", *, species: str | None = None,
+               by: str | None = None, gene_column: str | None = None, exponent: float = 1.0,
+               ax: Any | None = None, show: bool = True, save: str | None = None, **kw) -> Any:
+    """Where one gene set falls in a ranking: the GSEA enrichment plot.
+
+    The genes are ranked as ``tl.gsea`` ranks them. The top panel is the running
+    sum, whose extreme is the enrichment score (dashed line); the middle one marks
+    the set's genes along the ranking; the bottom one shows the ranking statistic.
+    With several comparisons their curves are drawn over each other, one tick row
+    each, along the fraction of the ranking. With ``ax``, only the running sum and
+    the ticks are drawn into it.
+
+    Args:
+        data: What ``ps.tl.gsea`` takes: a DE table, or an analysis holding
+            ``uns['rank_genes_groups']`` for every gene. To draw some comparisons
+            of a table, pass those rows.
+        set_name: The gene set, as in the ``set`` column of the result.
+        sets: As for ``ps.tl.gsea``.
+        species: As for ``ps.tl.gsea``.
+        by: As for ``ps.tl.gsea``.
+        gene_column: As for ``ps.tl.gsea``.
+        exponent: As for ``ps.tl.gsea``; use the value the test was run with.
+        ax: Axis to draw into.
+        show: Show the figure.
+        save: Path to save the figure to.
+
+    Returns:
+        The Matplotlib axis of the running sum.
+
+    Examples:
+        ```python
+        ps.pl.gsea_curve(table, "HALLMARK_INTERFERON_ALPHA_RESPONSE")
+        ```
+
+    See also:
+        ``ps.tl.gsea``, ``ps.pl.enrichment``.
+    """
+    from . import _checks
+    from ._enrichment import _prepare
+
+    prepared = _prepare(data, sets, species, by, gene_column, "gsea_curve")
+    if set_name not in prepared.sets:
+        raise _checks.InputError(f"gsea_curve: no gene set {set_name!r}."
+                                 + _checks.suggest(set_name, prepared.sets))
+    members = pd.Index(prepared.sets[set_name])
+    curves = []
+    for values, ranked, _counts in prepared.rankings:
+        hits = np.flatnonzero(ranked.index.isin(members))
+        if not 0 < len(hits) < len(ranked):
+            continue
+        stats = ranked.to_numpy(dtype=float)
+        running = _running_sum(stats, hits, exponent)
+        high, low = int(running.argmax()), int(running.argmin())
+        peak = high if running[high] >= -running[low] else low
+        curves.append((", ".join(map(str, values)), stats, hits, running, peak))
+    if not curves:
+        raise ValueError(f"gsea_curve: none of the {len(members)} genes of {set_name!r} is ranked")
+
+    plt = _plt()
+    t = _THEME
+    f = t["base"] / 8.5
+    single = len(curves) == 1
+    colors = [_c("accent")] if single else categorical_palette(len(curves), washed=False)
+    title = kw.pop("title", _set_labels([set_name], 58)[0])
+    note = (f"ES = {curves[0][3][curves[0][4]]:+.2f} · {len(curves[0][2])} of "
+            f"{len(members)} genes ranked") if single else f"{len(members)} genes in the set"
+    subtitle = kw.pop("subtitle", note)
+    dpi = kw.pop("dpi", t["dpi"])
+    figsize = kw.pop("figsize", None)
+    lw = kw.pop("linewidth", 1.6)
+
+    own = ax is None
+    row = 0.22
+    if own:
+        ticks_height = row * len(curves)
+        fig, (top, mid, bottom) = _subplots(
+            plt, 3, 1, sharex=True, dpi=dpi, layout="constrained",
+            figsize=figsize or (6.0, 3.9 + ticks_height),
+            gridspec_kw={"height_ratios": [2.4, max(ticks_height, 0.3), 1.0]})
+    else:
+        fig, top = ax.figure, ax
+        mid = bottom = None
+
+    # one ranking is drawn against the rank; several may differ in length, so
+    # they are drawn against the fraction of the ranking
+    def position(n_genes: int, index: Any) -> np.ndarray:
+        return np.asarray(index, dtype=float) if single \
+            else np.asarray(index, dtype=float) / max(n_genes - 1, 1)
+
+    _apply_axes_style(top, frame=True, grid="y")
+    top.axhline(0, color=_c("spine"), linewidth=t["linewidth"])
+    handles = []
+    for (name, stats, _hits, running, peak), color in zip(curves, colors, strict=True):
+        n_genes = len(stats)
+        x = position(n_genes, np.arange(n_genes))
+        label = name if single else f"{_short(name, 24)}  ({running[peak]:+.2f})"
+        handles += top.plot(x, running, color=color, linewidth=lw, label=label)
+        top.plot([x[peak]] * 2, [0, running[peak]], color=color, linewidth=1.0, linestyle="--")
+    top.set_ylabel("running sum", fontsize=t["label"], color=_c("text"))
+    end = position(len(curves[0][1]), len(curves[0][1]) - 1) if single else 1.0
+    top.set_xlim(-0.01 * end, 1.01 * end)
+
+    if mid is None:
+        # the ticks go under the curve, inside the same axis
+        low, high = top.get_ylim()
+        step = 0.06 * (high - low)
+        yticks = [v for v in top.get_yticks() if low <= v <= high]
+        for i, ((_, stats, hits, _r, _p), color) in enumerate(zip(curves, colors, strict=True)):
+            y = low - (i + 1) * step
+            top.vlines(position(len(stats), hits), y, y + 0.8 * step, color=color, linewidth=0.7)
+        top.set_ylim(low - (len(curves) + 0.3) * step, high)
+        top.set_yticks(yticks)      # none beside the member ticks
+    else:
+        _apply_axes_style(mid, frame=True)
+        for i, ((_, stats, hits, _r, _p), color) in enumerate(zip(curves, colors, strict=True)):
+            mid.vlines(position(len(stats), hits), i + 0.1, i + 0.9,
+                       color=_c("text_sub") if single else color, linewidth=0.7)
+        mid.set_ylim(len(curves), 0)
+        mid.set_yticks([])
+        mid.tick_params(axis="x", length=0)
+        for side in ("left", "bottom"):
+            mid.spines[side].set_visible(False)
+
+        _apply_axes_style(bottom, frame=True, grid="y")
+        for (_, stats, _h, _r, _p), color in zip(curves, colors, strict=True):
+            x = position(len(stats), np.arange(len(stats)))
+            if single:
+                bottom.fill_between(x, stats, 0, color=_c("text_cap"), linewidth=0, step="mid")
+            else:
+                bottom.plot(x, stats, color=color, linewidth=1.0)
+        bottom.axhline(0, color=_c("spine"), linewidth=t["linewidth"])
+        by_name = "statistic" if prepared.by is None else str(prepared.by)
+        bottom.set_ylabel(_short(by_name, 14), fontsize=t["label"], color=_c("text"))
+        fig.align_ylabels([top, bottom])
+    last = top if bottom is None else bottom
+    last.set_xlabel("rank of gene, from up to down" if single else
+                    "fraction of the ranking, from up to down",
+                    fontsize=t["label"], color=_c("text"))
+    if not single:
+        style = dict(handles=handles, frameon=False, fontsize=t["legend"], labelcolor=_c("text"),
+                     title="comparison (ES)", title_fontsize=t["legend"])
+        if own:     # under the figure, so it never covers a curve
+            long = max(len(h.get_label()) for h in handles) > 24
+            leg = fig.legend(loc="outside lower center", ncols=1 if long else 2, **style)
+        else:
+            leg = top.legend(loc="best", **style)
+        leg.get_title().set_color(_c("text_sub"))
+    _heading(top, title, subtitle)
+    top.yaxis.label.set_va("bottom")
+    if own:
+        fig.get_layout_engine().set(hspace=0.02, h_pad=2 / 72 * f)
+    _save(fig, save)
+    if show and own:
+        plt.show()
+    return top

@@ -328,6 +328,43 @@ with tximport's output.
 
 Python: [`ps.bulk`](api/bulk/index.md) · Rust: <a href="../rust/api/polariseq_core/bulk/"><code>polariseq_core::bulk</code></a>
 
+### Gene-set enrichment
+
+*Preranked gene set enrichment analysis (Subramanian et al. 2005) with the adaptive multilevel splitting of
+Korotkevich et al. for small p-values, and the hypergeometric test. The gene sets shipped
+are the MSigDB Hallmark collection (Liberzon et al. 2015), releases 2025.1.Hs and 2025.1.Mm.*
+
+`ps.tl.gsea` and `ps.tl.ora` read a table of differential expression and test each comparison in it on its
+own. Rows with no name or no value are dropped. A gene listed twice keeps the row with the largest absolute
+statistic.
+
+For GSEA the genes are ranked by the test statistic, highest first, with equal values in the order of their
+names. The score of a set is the largest deviation from zero of a running sum that rises at each gene of the
+set, in proportion to the absolute statistic to the power `exponent`, and falls evenly at every other gene.
+The null of a set of *k* genes is the score of random sets of *k* genes. The normalized score is the score
+divided by the mean of the null scores of the same sign. With `permutations` random sets the p-value is
+(sets at least as extreme + 1) / (sets of the same sign + 1). Where the multilevel estimate has the smaller
+expected error it is used instead, down to 10⁻⁵⁰; a p-value at that floor means 10⁻⁵⁰ or smaller. The rule
+that chooses between the two estimates and their expected errors are those of fgsea (MIT).
+
+ORA takes the genes with an adjusted p-value of at most `max_adj_p` and asks for the probability that a
+random draw of as many genes holds at least as many of the set. The draw is from the genes tested, not from
+the genome.
+
+P-values of both are adjusted by Benjamini-Hochberg over the sets tested within each comparison; with
+`direction="separate"` the up and down lists of a comparison are adjusted together. Both tests treat genes
+as independent. Genes of one pathway are often correlated, so the p-values are too small for such sets.
+
+On generated data, scores matched `fgsea::calcGseaStat` of fgsea 1.38.0 within 10⁻¹⁵. Over 300 seeds
+and 21 sets, mean normalized scores were within 0.0043 of fgsea's and mean log₁₀ p-values within 0.155. The
+largest differences were at p-values near 10⁻²³, where ours were slightly larger; above about 10⁻⁹ they were
+at most 0.04. Against exact values, the mean log₁₀ p-value was within 0.034 down to about 10⁻⁹, but too low by
+0.29 at 10⁻²⁷ and 0.64 at 10⁻³³, so read p-values that small as orders of magnitude. The p-values of six
+sets of 6 from 30 genes were within 1.4 standard errors of the values from counting all 593,775 sets. ORA
+matched R's `phyper` within 2×10⁻¹³ relative, down to p-values of 10⁻³⁰⁶.
+
+Python: [`ps.tl.gsea`](api/tl/gsea.md), [`ps.tl.ora`](api/tl/ora.md), [`ps.gene_sets`](api/ps/gene_sets.md) · Rust: <a href="../rust/api/polariseq_core/enrichment/"><code>polariseq_core::enrichment</code></a>
+
 ### Cell-type proportions
 
 *After propeller (Phipson et al. 2022), with linear models and empirical Bayes (Smyth 2004).*
@@ -406,10 +443,14 @@ Python: [`ps.tl.compare_analyses`](api/tl/compare_analyses.md)
   *Cell* 161, 1187–1201 (2015).
 - Koren, Y., Carmel, L. & Harel, D. ACE: a fast multiscale eigenvectors computation for drawing huge
   graphs. In *Proc. IEEE Symposium on Information Visualization* 137–144 (IEEE, 2002).
+- Korotkevich, G. et al. Fast gene set enrichment analysis. Preprint at https://doi.org/10.1101/060012
+  (first posted 2016).
 - Korsunsky, I. et al. Fast, sensitive and accurate integration of single-cell data with Harmony.
   *Nat. Methods* 16, 1289–1296 (2019).
 - Law, C. W., Chen, Y., Shi, W. & Smyth, G. K. voom: precision weights unlock linear model analysis tools
   for RNA-seq read counts. *Genome Biol.* 15, R29 (2014).
+- Liberzon, A. et al. The Molecular Signatures Database hallmark gene set collection.
+  *Cell Syst.* 1, 417–425 (2015).
 - Mann, H. B. & Whitney, D. R. On a test of whether one of two random variables is stochastically larger
   than the other. *Ann. Math. Stat.* 18, 50–60 (1947).
 - McCarthy, D. J., Campbell, K. R., Lun, A. T. L. & Wills, Q. F. Scater: pre-processing, quality control,
@@ -438,6 +479,8 @@ Python: [`ps.tl.compare_analyses`](api/tl/compare_analyses.md)
 - Soneson, C., Love, M. I. & Robinson, M. D. Differential analyses for RNA-seq: transcript-level estimates
   improve gene-level inferences. *F1000Research* 4, 1521 (2015).
 - Stuart, T. et al. Comprehensive integration of single-cell data. *Cell* 177, 1888–1902 (2019).
+- Subramanian, A. et al. Gene set enrichment analysis: a knowledge-based approach for interpreting
+  genome-wide expression profiles. *Proc. Natl Acad. Sci. USA* 102, 15545–15550 (2005).
 - Tirosh, I. et al. Dissecting the multicellular ecosystem of metastatic melanoma by single-cell RNA-seq.
   *Science* 352, 189–196 (2016).
 - Traag, V. A., Waltman, L. & van Eck, N. J. From Louvain to Leiden: guaranteeing well-connected

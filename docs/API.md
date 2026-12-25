@@ -47,7 +47,8 @@ import polariseq as ps
 
 Declare the project folder and the budget first; read data with `read_h5ad` (or the 10x readers);
 `plan` predicts the cost before anything is read; `load` reopens a saved analysis; `marker_table`
-shows the markers `tl.auto_annotate` scores with.
+shows the markers `tl.auto_annotate` scores with; `gene_sets` the pathways `tl.gsea` and `tl.ora`
+test.
 
 ### `ps.project`
 
@@ -247,6 +248,23 @@ Use it to look at a source before using it, or to start a table of your own: fil
 | `markers` | Any | `None` | Your own markers, in any form `auto_annotate` takes. |
 
 **Returns:** A `pandas.DataFrame` with one row per marker: `cell_type`, `gene`, `sign` (+1 expressed, -1 not expressed), `evidence` (how many records name it), `strength` (the source's own ranking value, 0 when it has none), `tissue`, `cl_id` (the Cell Ontology term), `species` and `source`.
+
+### `ps.gene_sets`
+
+```python
+ps.gene_sets(source: Any = 'hallmark', *, species: str = 'human') -> dict[str, list[str]]
+```
+
+Gene sets for `tl.gsea` and `tl.ora`, as `{set name: genes}`.
+
+Use it to look at the sets, to keep a few of them, or to read a GMT file. The 50 MSigDB Hallmark sets for human and mouse ship with Polariseq, so nothing is downloaded.
+
+| argument | type | default | meaning |
+|---|---|---|---|
+| `source` | Any | `'hallmark'` | `"hallmark"`, or the path of a `.gmt` or `.gmt.gz` file: one set per line, its name, a description and its genes, separated by tabs. |
+| `species` | str | `'human'` | `"human"` or `"mouse"`, for `"hallmark"`. A file is read as it is. |
+
+**Returns:** A dict from set name to its list of genes.
 
 ### `ps.process_diskbacked`
 
@@ -763,8 +781,9 @@ The method is Scrublet (Wolock, Lopez and Klein 2019), as its reference implemen
 ## `ps.tl`
 
 Tools on the neighbour graph and the clusters: `leiden`, `umap`, markers (`rank_genes_groups`),
-annotation and curation, `paris`, `paga`, `dpt`, and comparisons of conditions
-(`compare_conditions`, `compare_proportions`) and of analyses (`compare_analyses`).
+gene-set enrichment (`gsea`, `ora`), annotation and curation, `paris`, `paga`, `dpt`, and
+comparisons of conditions (`compare_conditions`, `compare_proportions`) and of analyses
+(`compare_analyses`).
 
 ### `ps.tl.annotate`
 
@@ -929,6 +948,31 @@ Writes `obs['dpt_pseudotime']`, and `uns['dpt']` with the root and the number of
 | `adata` | AnnData | required | The analysis, after `pp.neighbors`. |
 | `root` | int | `0` | Position of the root cell. |
 
+### `ps.tl.gsea`
+
+```python
+ps.tl.gsea(data: Any, sets: Any = 'hallmark', *, species: str | None = None, by: str | None = None, gene_column: str | None = None, min_size: int = 15, max_size: int = 500, exponent: float = 1.0, permutations: int = 1000, seed: int = 0) -> Any
+```
+
+Which gene sets move up or down, from the ranking of every tested gene (GSEA).
+
+The genes are ranked by their test statistic, and each set is asked whether its genes gather at one end of the ranking (Subramanian et al. 2005). It needs no significance threshold, so give it every tested gene. The test treats genes as independent. Genes of one pathway are often co-expressed, so the p-values of such sets are too small. Read them as a ranking of pathways more than as error rates.
+
+| argument | type | default | meaning |
+|---|---|---|---|
+| `data` | Any | required | A table from `ps.bulk.compare`, `tl.compare_conditions`, `ps.get.markers`, DESeq2, edgeR or limma, or an analysis after `tl.rank_genes_groups` run with `n_genes=adata.n_vars`. Each comparison, cell type and condition, or group in it is tested apart. |
+| `sets` | Any | `'hallmark'` | `"hallmark"`, the path of a GMT file, or a dict `{name: genes}`. |
+| `species` | str \| None | `None` | `"human"` or `"mouse"`, for the Hallmark sets (default: told from the symbols). |
+| `by` | str \| None | `None` | The column to rank by (default: `t`, `score` or `stat`). Higher means up. |
+| `gene_column` | str \| None | `None` | The column of gene names (default: `symbol`, else `gene`, else the index of a DESeq2, edgeR or limma table). For an analysis, a column of `adata.var`. |
+| `min_size` | int | `15` | Skip sets with fewer genes than this among the ranked genes. |
+| `max_size` | int | `500` | Skip sets with more. |
+| `exponent` | float | `1.0` | The weight of the statistic in the running sum (0: ranks only). |
+| `permutations` | int | `1000` | Random gene sets per set size, for the normalized score and the p-value. Smaller p-values than these can resolve are estimated by multilevel splitting. |
+| `seed` | int | `0` | The same seed gives the same result. |
+
+**Returns:** A `pandas.DataFrame`: the comparison's columns, then `set`, `size`, `es` (enrichment score), `nes` (normalized, positive for up), `p_value`, `adj_p_value` (Benjamini-Hochberg within the comparison), `log2err` (the error of a multilevel p-value in log2 units) and `leading_edge` (the genes behind the score, joined by `;`). `.attrs` records the settings, the sets and their version, the genes ranked and dropped, and the sets skipped by size.
+
 ### `ps.tl.leiden`
 
 ```python
@@ -968,6 +1012,31 @@ Each inner list of `groups` becomes one cluster, named after its members joined 
 | `groupby` | str | `'leiden'` | The `obs` column the clusters come from. |
 | `key_added` | str \| None | `None` | The `obs` column written (`groupby` replaces the original). |
 | `names` | list[str] \| None | `None` | A name for each joined cluster. |
+
+### `ps.tl.ora`
+
+```python
+ps.tl.ora(data: Any, sets: Any = 'hallmark', *, species: str | None = None, direction: str = 'both', max_adj_p: float = 0.05, min_abs_log2fc: float = 0.0, background: Any = None, gene_column: str | None = None, min_size: int = 5, max_size: int = 500) -> Any
+```
+
+Which gene sets hold more of the significant genes than chance would (over-representation).
+
+The significant genes are compared with each set by the upper tail of the hypergeometric distribution. The background is the genes that were tested, not the genome. The test treats genes as independent. Genes of one pathway are often co-expressed, so the p-values of such sets are too small. Use `tl.gsea` when you have a statistic for every gene.
+
+| argument | type | default | meaning |
+|---|---|---|---|
+| `data` | Any | required | A table from `ps.bulk.compare`, `tl.compare_conditions`, `ps.get.markers`, DESeq2, edgeR or limma, an analysis after `tl.rank_genes_groups`, or a list of genes (which needs `background`). Each comparison in a table is tested apart. |
+| `sets` | Any | `'hallmark'` | `"hallmark"`, the path of a GMT file, or a dict `{name: genes}`. |
+| `species` | str \| None | `None` | `"human"` or `"mouse"`, for the Hallmark sets (default: told from the symbols). |
+| `direction` | str | `'both'` | `"both"` (all significant genes together), `"up"`, `"down"`, or `"separate"` (up and down, each tested). |
+| `max_adj_p` | float | `0.05` | Genes with an adjusted p-value at most this are significant. |
+| `min_abs_log2fc` | float | `0.0` | And with an absolute log2 fold change of at least this. |
+| `background` | Any | `None` | The genes that were tested (default: the genes of the table with an adjusted p-value). Needed for a list of genes and for a table already filtered. |
+| `gene_column` | str \| None | `None` | The column of gene names, as in `tl.gsea`. |
+| `min_size` | int | `5` | Skip sets with fewer genes than this in the background. |
+| `max_size` | int | `500` | Skip sets with more. |
+
+**Returns:** A `pandas.DataFrame`: the comparison's columns, `direction` (with `"separate"`), `set`, `overlap`, `size` (set genes in the background), `selected`, `background`, `fold_enrichment`, `p_value`, `adj_p_value` (Benjamini-Hochberg within the comparison) and `genes` (the overlap, joined by `;`).
 
 ### `ps.tl.paga`
 
@@ -1475,6 +1544,28 @@ Draw the cells on any two-dimensional embedding in `obsm`.
 
 **Returns:** The Matplotlib axis; with several `color` values or `split_by`, a list of axes, one per panel.
 
+### `ps.pl.enrichment`
+
+```python
+ps.pl.enrichment(result: Any, *, kind: str = 'dot', n: int = 10, max_adj_p: float = 0.05, ax: Any | None = None, show: bool = True, save: str | None = None, **kw) -> Any
+```
+
+The top gene sets of each comparison, from `tl.gsea` or `tl.ora`.
+
+The `n` sets with the smallest adjusted p-values of each comparison are drawn. With one comparison, each dot is a set placed at its normalized enrichment score (GSEA) or fold enrichment (ORA). With several, sets are rows and comparisons columns, colored by that value. Larger dots have smaller adjusted p-values; hollow ones are above `max_adj_p`. A column with no dot for a set means the set was not tested there or has no gene in the list. `kind="bar"` draws one panel of bars per comparison.
+
+| argument | type | default | meaning |
+|---|---|---|---|
+| `result` | Any | required | The table `ps.tl.gsea` or `ps.tl.ora` returns, or part of it. |
+| `kind` | str | `'dot'` | `"dot"` or `"bar"`. |
+| `n` | int | `10` | Sets taken from each comparison. |
+| `max_adj_p` | float | `0.05` | Adjusted p-value up to which a set is drawn filled. |
+| `ax` | Any \| None | `None` | Axis to draw into (not with `kind="bar"` and several comparisons). |
+| `show` | bool | `True` | Show the figure. |
+| `save` | str \| None | `None` | Path to save the figure to. |
+
+**Returns:** The Matplotlib axis, or the list of axes of a bar plot with several comparisons.
+
 ### `ps.pl.fold_changes`
 
 ```python
@@ -1508,6 +1599,31 @@ ps.pl.get_theme() -> dict
 The active theme's settings: colors, font sizes, resolution, as `set_theme` sets them.
 
 **Returns:** A copy of the settings; changing it leaves the theme as it is (`set_theme` changes it).
+
+### `ps.pl.gsea_curve`
+
+```python
+ps.pl.gsea_curve(data: Any, set_name: str, sets: Any = 'hallmark', *, species: str | None = None, by: str | None = None, gene_column: str | None = None, exponent: float = 1.0, ax: Any | None = None, show: bool = True, save: str | None = None, **kw) -> Any
+```
+
+Where one gene set falls in a ranking: the GSEA enrichment plot.
+
+The genes are ranked as `tl.gsea` ranks them. The top panel is the running sum, whose extreme is the enrichment score (dashed line); the middle one marks the set's genes along the ranking; the bottom one shows the ranking statistic. With several comparisons their curves are drawn over each other, one tick row each, along the fraction of the ranking. With `ax`, only the running sum and the ticks are drawn into it.
+
+| argument | type | default | meaning |
+|---|---|---|---|
+| `data` | Any | required | What `ps.tl.gsea` takes: a DE table, or an analysis holding `uns['rank_genes_groups']` for every gene. To draw some comparisons of a table, pass those rows. |
+| `set_name` | str | required | The gene set, as in the `set` column of the result. |
+| `sets` | Any | `'hallmark'` | As for `ps.tl.gsea`. |
+| `species` | str \| None | `None` | As for `ps.tl.gsea`. |
+| `by` | str \| None | `None` | As for `ps.tl.gsea`. |
+| `gene_column` | str \| None | `None` | As for `ps.tl.gsea`. |
+| `exponent` | float | `1.0` | As for `ps.tl.gsea`; use the value the test was run with. |
+| `ax` | Any \| None | `None` | Axis to draw into. |
+| `show` | bool | `True` | Show the figure. |
+| `save` | str \| None | `None` | Path to save the figure to. |
+
+**Returns:** The Matplotlib axis of the running sum.
 
 ### `ps.pl.heatmap`
 

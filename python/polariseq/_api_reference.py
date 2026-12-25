@@ -290,9 +290,10 @@ def reference() -> str:
     heading("`ps`: project, budget, planning, reading",
             "Declare the project folder and the budget first; read data with `read_h5ad` (or the 10x "
             "readers); `plan` predicts the cost before anything is read; `load` reopens a saved "
-            "analysis; `marker_table` shows the markers `tl.auto_annotate` scores with.")
+            "analysis; `marker_table` shows the markers `tl.auto_annotate` scores with; `gene_sets` "
+            "the pathways `tl.gsea` and `tl.ora` test.")
     for name in ("project", "set_budget", "budget", "resources", "plan", "max_cells", "read_h5ad",
-                 "read_10x_h5", "read_10x_mtx", "load", "marker_table", "process_diskbacked",
+                 "read_10x_h5", "read_10x_mtx", "load", "marker_table", "gene_sets", "process_diskbacked",
                  "set_workflow", "workflow", "get_build_info"):
         parts.append(_entry(f"ps.{name}", getattr(ps, name)))
 
@@ -313,7 +314,8 @@ def reference() -> str:
                    "(`scrublet`, on raw counts), normalization, gene selection, PCA, integration "
                    "(`harmony_integrate`), the neighbour graph."),
             ("tl", "Tools on the neighbour graph and the clusters: `leiden`, `umap`, markers "
-                   "(`rank_genes_groups`), annotation and curation, `paris`, `paga`, `dpt`, and "
+                   "(`rank_genes_groups`), gene-set enrichment (`gsea`, `ora`), annotation and "
+                   "curation, `paris`, `paga`, `dpt`, and "
                    "comparisons of conditions (`compare_conditions`, `compare_proportions`) and of "
                    "analyses (`compare_analyses`)."),
             ("get", "Tables taken out of an analysis.")):
