@@ -9,7 +9,7 @@ import numpy as np
 
 from polariseq import _results, _trajectory
 from polariseq._anndata import AnnData, LazyAnnData, _derived, _in_memory_only, _source_gene_names
-from polariseq._matrix import _as_u32, _held_bytes, _is_disk, _is_sparse
+from polariseq._matrix import _as_u32, _held_bytes, _is_disk, _is_sparse, _OnFile
 from polariseq._polariseq import (
     SparseMatrix,
     fast_community,
@@ -143,14 +143,30 @@ class _Tools:
 
         full = np.full(int(src["n_obs_file"]), n_groups, dtype=np.uint32)  # n_groups: left out
         full[np.asarray(adata.obs["file_row"], dtype=np.int64)] = labels
+        n_file = int(src["n_vars_file"])
+        # Where this object's genes are in the file: all of it, unless genes were selected since.
+        cols = adata.X.cols if isinstance(adata.X, _OnFile) else None
         keep = np.asarray(adata.var["kept"], dtype=bool) if "kept" in adata.var else None
+        if cols is not None:
+            keep = adata.X.kept
         result = rank_genes_groups_file(
             src["path"], full, n_groups, float(src["target_sum"]),
             None if keep is None or keep.all() else keep, **options,
         )
+        if cols is not None:
+            # The cells' totals are over the genes of the analysis; the test is over the selected ones.
+            from polariseq._enrichment import _bh
+
+            for g in result["groups"]:
+                at = np.isin(g["gene_indices"], cols)
+                for k in ("gene_indices", "scores", "logfoldchanges", "pvals", "pts"):
+                    g[k] = np.asarray(g[k])[at]
+                g["pvals_adj"] = _bh(g["pvals"])
         gene_names = adata.var.get("name")
-        var_names = ([str(g) for g in gene_names] if gene_names is not None
-                     else [f"gene_{i}" for i in range(int(src["n_vars_file"]))])
+        var_names = [f"gene_{i}" for i in range(n_file)]
+        if gene_names is not None:
+            for i, g in zip(range(n_file) if cols is None else cols, gene_names, strict=True):
+                var_names[i] = str(g)
         return result, var_names
 
     @staticmethod

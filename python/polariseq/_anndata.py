@@ -25,7 +25,7 @@ from polariseq._inputs import (
     _warn_if_over_budget,
     plan,
 )
-from polariseq._matrix import _coerce_x, _in_memory, _is_disk, _is_sparse, _scipy_sparse
+from polariseq._matrix import _coerce_x, _in_memory, _is_disk, _is_sparse, _OnFile, _scipy_sparse
 from polariseq._polariseq import (
     DiskMatrix,
     read_h5ad_csr,
@@ -1210,6 +1210,8 @@ def _subset(adata: Any, rows: np.ndarray | None, cols: np.ndarray | None) -> Ann
     elif _is_sparse(X):
         X = X.copy() if rows is None and cols is None else X[
             slice(None) if rows is None else rows, slice(None) if cols is None else cols]
+    elif isinstance(X, _OnFile):
+        X = X.select(rows, cols)
     else:
         X = np.asarray(X)
         X = X[rows] if rows is not None else X.copy()

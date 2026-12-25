@@ -48,6 +48,8 @@ from typing import Any
 
 import numpy as np
 
+from polariseq._matrix import _OnFile
+
 FORMAT = 1
 #: Arrays at least this large are memory-mapped on load (pages load when read);
 #: smaller ones are read, so a saved analysis holds few open files.
@@ -201,6 +203,9 @@ def _save_matrix(adata: Any, w: _Writer, root: Path, sources: list[str]) -> dict
                 "indices": w.enc(np.asarray(indices), "X"), "indptr": w.enc(np.asarray(indptr), "X")}
     if X is None:
         return {"kind": "none"}
+    if isinstance(X, _OnFile):
+        return {"kind": "on-file", "n_obs": X.n_obs, "n_file": X.n_file, "cols": w.enc(X.cols, "matrix"),
+                "kept": w.enc(X.kept, "matrix")}
     if hasattr(X, "tocsr"):
         X = X.tocsr()
         return {"kind": "stored-scipy", "value": w.enc(X, "X")}
@@ -503,6 +508,12 @@ def load(project: str | os.PathLike, name: str, *, relink: dict | None = None) -
     obj._source = src
     obj.obs, obj.var = r.dec(m["obs"]), r.dec(m["var"])
     obj.obsm, obj.obsp, obj.uns = r.dec(m["obsm"]), r.dec(m["obsp"]), r.dec(m["uns"])
+    disk = obj.uns.get("disk_backed")
+    if disk and isinstance(X, np.ndarray) and X.shape[1] == 1 != disk["n_vars_file"]:
+        # saved before 0.2.3, when a disk-backed result had a column of zeros for its matrix
+        obj._X = _OnFile(X.shape[0], disk["n_vars_file"], kept=obj.var.get("kept"))
+        genes = obj.var.get("name")
+        obj.var_names = [f"gene_{i}" for i in range(obj._X.n_file)] if genes is None else [str(g) for g in genes]
     return obj
 
 
@@ -575,6 +586,8 @@ def _load_matrix(mx: dict, r: _Reader, root: Path, paths: list[str], src: Any, a
         return r.dec(mx["value"])
     if k == "none":
         return None
+    if k == "on-file":
+        return _OnFile(mx["n_obs"], mx["n_file"], r.dec(mx["cols"]), r.dec(mx["kept"]))
     raise ValueError(f"unknown matrix kind {k!r}")
 
 

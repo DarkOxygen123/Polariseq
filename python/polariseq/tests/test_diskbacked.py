@@ -305,3 +305,82 @@ def test_trajectory_steps_out_of_core_equal_in_memory(disk_result) -> None:
     ad = disk_result.to_anndata()
     np.testing.assert_array_equal(ad.obsm["X_diffmap"], mem.obsm["X_diffmap"])
     np.testing.assert_array_equal(ad.obs["dpt_pseudotime"], np.asarray(mem.obs["dpt_pseudotime"]))
+
+
+# The result's own matrix (issue 17): it stayed in the file, so the object has its size and gene
+# names, and an error in place of its values.
+
+
+@pytest.fixture
+def result(disk_result):
+    return disk_result.copy()
+
+
+def _file_genes() -> list[str]:
+    return [str(g) for g in ps.read_h5ad(FIXTURE).var_names]
+
+
+def test_the_result_has_the_size_and_the_genes_of_the_file(result) -> None:
+    assert result.shape == (10_000, 2_000)
+    assert (result.n_obs, result.n_vars) == (10_000, 2_000)
+    assert [str(g) for g in result.var_names] == _file_genes()
+
+
+def test_reading_the_matrix_of_the_result_says_where_it_is(result) -> None:
+    for read in (lambda: result.X[:, 0], lambda: np.asarray(result.X)):
+        with pytest.raises(ValueError, match="stayed in its file"):
+            read()
+    result.obsm["X_umap"] = np.asarray(result.obsm["X_pca"])[:, :2]
+    with pytest.raises(ValueError, match="stayed in its file"):
+        ps.pl.umap(result, color=_file_genes()[5], show=False)
+
+
+def test_cells_and_genes_of_the_result_can_be_selected(result) -> None:
+    genes = _file_genes()
+    a = result[np.arange(100)]
+    assert a.shape == (100, 2_000) and len(a.obs["n_counts"]) == 100
+    b = a[:, np.arange(10, 30)]
+    assert b.shape == (100, 20) and [str(g) for g in b.var_names] == genes[10:30]
+    assert len(b.var["n_cells"]) == 20
+    c = b[:, np.array([3, 1])]
+    assert [str(g) for g in c.var_names] == [genes[13], genes[11]]
+    np.testing.assert_array_equal(c.X.cols, [13, 11])
+
+
+@pytest.mark.parametrize("method", ["t-test", "wilcoxon"])
+def test_ranking_after_selecting_genes_equals_in_memory(disk_qc, method) -> None:
+    """Selecting genes leaves the cells' totals as they were, so the scores stay; only the
+    correction for the number of tests changes, as it does in memory."""
+    disk, mem = disk_qc.copy(), _in_memory_qc()
+    ps.pp.normalize_total(mem, target_sum=1e4)
+    ps.pp.log1p(mem)
+    genes = [str(g) for g in mem.var_names][100:160]
+    tables = []
+    for a in (disk, mem):
+        names = [str(g) for g in a.var_names]
+        few = a[:, np.array([names.index(g) for g in genes])]
+        few.obs["half"] = np.where(np.arange(few.n_obs) % 2, "odd", "even")
+        ps.tl.rank_genes_groups(few, "half", n_genes=60, method=method)
+        tables.append(few.uns["rank_genes_groups"]["odd"])
+    got, want = tables
+    assert set(got["names"]) == set(genes)
+    order = [list(got["names"]).index(g) for g in want["names"]]
+    for key in ("scores", "logfoldchanges", "pvals", "pvals_adj", "pts"):
+        np.testing.assert_allclose(np.asarray(got[key])[order], want[key], rtol=1e-5, atol=1e-7,
+                                   err_msg=key)
+
+
+def test_the_result_is_saved_and_loaded_with_its_size(result, proj) -> None:
+    few = result[:, np.array([7, 3])]
+    few.save("few")
+    b = ps.load(proj.path, "few")
+    assert b.shape == (10_000, 2) and list(b.var_names) == list(few.var_names)
+    np.testing.assert_array_equal(b.X.cols, [7, 3])
+    np.testing.assert_array_equal(b.X.kept, result.var["kept"])
+
+    # an analysis saved by an earlier version holds one column of zeros
+    result._X = np.zeros((10_000, 1), dtype=np.float32)
+    result.var_names = ["gene_0"]
+    result.save("old")
+    c = ps.load(proj.path, "old")
+    assert c.shape == (10_000, 2_000) and [str(g) for g in c.var_names] == _file_genes()

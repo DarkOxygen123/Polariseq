@@ -6,6 +6,7 @@ import numpy as np
 
 from polariseq._anndata import AnnData
 from polariseq._inputs import estimate_dataset_size_gb, plan
+from polariseq._matrix import _OnFile
 from polariseq._polariseq import disk_backed_preprocess as _disk_backed_preprocess
 from polariseq._polariseq import scan_h5ad, scan_h5ad_genes
 from polariseq._pp import _mito_mask, pp
@@ -306,7 +307,7 @@ def process_diskbacked(
     )
 
     # The embedding and the annotations are small; the matrix stays on disk.
-    adata = AnnData(X=np.zeros((r["n_obs"], 1), dtype=np.float32))
+    adata = AnnData(X=_OnFile(r["n_obs"], r["n_vars"], kept=gene_keep))
     # Carry the file's cell barcodes and gene names through. The disk path
     # filters cells, so row i of the embedding is not input row i, and
     # anything comparing this output to another implementation's would
@@ -322,6 +323,7 @@ def process_diskbacked(
     if names["var"] is not None and hv.size == names["var"].size:
         adata.uns["hvg_names"] = list(names["var"][hv])
         adata.var["name"] = np.asarray(names["var"], dtype=object)
+        adata.var_names = [str(g) for g in names["var"]]
     adata.obsm["X_pca"] = np.asarray(r["embedding"], dtype=np.float32)
     adata.obs["n_counts"] = np.asarray(r["n_counts"], dtype=np.float32)
     adata.obs["n_genes"] = np.asarray(r["n_genes"], dtype=np.int32)

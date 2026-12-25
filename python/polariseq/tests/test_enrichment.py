@@ -425,7 +425,7 @@ def test_a_disk_backed_analysis(cells_file):
     a = ps.process_diskbacked(cells_file, min_genes=1, min_cells=1, n_hvg=100, n_pcs=10)
     a.obs["lab"] = np.repeat(["a", "b", "c"], 200)[np.asarray(a.obs["file_row"])]
     ps.tl.rank_genes_groups(a, "lab", n_genes=20)
-    # adata.n_vars is not the number of genes here, so the message gives the number
+    # adata.n_vars also counts the genes the analysis removed, so the message gives the number
     with pytest.raises(ValueError, match=r"top 20 of 200 .*n_genes=200\)"):
         _gsea(a)
     ps.tl.rank_genes_groups(a, "lab", n_genes=200)
