@@ -16,7 +16,7 @@ arguments, [API.md](API.md).
 | embedding | UMAP from a multilevel spectral start |
 | integration | Harmony (`ps.pp.harmony_integrate`) |
 | doublets | Scrublet (`ps.pp.scrublet`) |
-| biology | marker genes, gene scores, cell type annotation from marker databases (`ps.tl.auto_annotate`, `ps.marker_table`), merging and sub-clustering, PAGA, pseudotime |
+| biology | marker genes, gene scores, cell type annotation from marker databases (`ps.tl.auto_annotate`, `ps.marker_table`), merging and sub-clustering, diffusion maps, diffusion pseudotime, PAGA |
 | conditions | pseudobulk differential expression with donors as replicates (`ps.tl.compare_conditions`) |
 | plots | UMAP, PCA, QC, dot plots, violins, heatmaps, volcano plots, overview figures ([PLOTTING.md](PLOTTING.md)) |
 | settings | several analyses of the same cells (`adata.from_counts`), genes of your own in the selection (`include=`), agreement between analyses against the seed-to-seed noise (`ps.tl.compare_analyses`) |

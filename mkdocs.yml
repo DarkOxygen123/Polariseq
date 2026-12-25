@@ -60,6 +60,7 @@ nav:
       - Gene-set enrichment: how-to/enrichment.md
       - Find marker genes: how-to/markers.md
       - Name the cell types: how-to/cell-types.md
+      - Order cells along a trajectory: how-to/trajectories.md
       - Try other settings: how-to/compare-settings.md
       - Save and continue later: how-to/save-and-reopen.md
       - Hand results to other tools: how-to/export.md

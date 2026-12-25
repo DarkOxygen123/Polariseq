@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **Diffusion map, diffusion pseudotime and PAGA.** `ps.tl.dpt` and `ps.tl.paga` now return different
+  numbers. They compute what the papers of those names describe, as Scanpy does. Until now `dpt` was a
+  shortest-path distance on the neighbor graph and `paga` was edges between clusters over their number of
+  cells. Both are still available, as `ps.tl.graph_pseudotime` (which writes `obs['graph_pseudotime']`) and
+  `ps.tl.cluster_connectivity` (which writes `uns['cluster_connectivity']`). `ps.tl.dpt` now needs a root:
+  pass `root=` or set `adata.uns['iroot']`. It no longer starts from cell 0 by default. New
+  `ps.tl.diffmap`. Results agree with Scanpy 1.12.3 on the same graph, including graphs in several pieces.
+  On a long, thin trajectory `dpt` can order cells badly, as Scanpy does, and warns. See the how-to "Order
+  cells along a trajectory".
+
 - **Gene-set enrichment.** `ps.tl.gsea` (preranked GSEA) and `ps.tl.ora` (hypergeometric over-representation)
   read the table of `ps.bulk.compare`, `ps.tl.compare_conditions`, `ps.get.markers`, DESeq2, edgeR or limma,
   or an analysis after `ps.tl.rank_genes_groups`, and test every comparison on its own. The MSigDB Hallmark

@@ -20,6 +20,7 @@ in [Getting started](../QUICKSTART.md).
 
 - [Find the marker genes of each cluster](markers.md)
 - [Name the cell types](cell-types.md)
+- [Order cells along a trajectory](trajectories.md)
 - [Compare conditions with donors as replicates](compare-conditions.md)
 - [Analyze bulk RNA-seq from count tables](bulk-rna-seq.md)
 - [Find the pathways that change](enrichment.md)

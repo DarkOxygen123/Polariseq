@@ -60,7 +60,7 @@
 //! | conditions with donors as replicates | [`pseudobulk`] |
 //! | cell-type proportions between conditions | [`proportions`] |
 //! | bulk RNA-seq: filter, TMM, voom, limma-trend | [`bulk`] |
-//! | trajectories | [`trajectory`] (PAGA, pseudotime) |
+//! | trajectories | [`trajectory`] (diffusion map, diffusion pseudotime, PAGA) |
 //! | matrices larger than memory | [`rowblocks`], [`store`], [`file_matrix`] |
 //!
 //! Most kernels also take a [`rowblocks::RowBlocks`] source, so the same call

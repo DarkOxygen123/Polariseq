@@ -7,6 +7,8 @@ path, so on a file small enough to do both, the results must agree.
 
 from __future__ import annotations
 
+import warnings
+
 import numpy as np
 import polariseq as ps
 import pytest
@@ -277,3 +279,29 @@ def test_to_anndata_runs_scanpy_paga_directly(disk_result) -> None:
     sc.tl.paga(ad, groups="leiden")
     k = len(ad.obs["leiden"].cat.categories)
     assert ad.uns["paga"]["connectivities"].shape == (k, k)
+
+
+def test_trajectory_steps_out_of_core_equal_in_memory(disk_result) -> None:
+    """diffmap, dpt and paga on an out-of-core result give what they give on the
+    same graph built in memory."""
+    mem = ps.AnnData(np.zeros((disk_result.n_obs, 1), dtype=np.float32))
+    mem.obsm["X_pca"] = np.array(disk_result.obsm["X_pca"])
+    ps.pp.neighbors(mem, n_neighbors=15, seed=42)
+    for key in ("distances", "connectivities"):
+        assert (mem.obsp[key] != disk_result.obsp[key]).nnz == 0, key
+    mem.obs["leiden"] = np.asarray(disk_result.obs["leiden"])
+
+    for a in (disk_result, mem):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)  # other components, if any
+            ps.tl.dpt(a, root=0)
+        ps.tl.paga(a)
+    np.testing.assert_array_equal(disk_result.obsm["X_diffmap"], mem.obsm["X_diffmap"])
+    np.testing.assert_array_equal(disk_result.uns["diffmap_evals"], mem.uns["diffmap_evals"])
+    np.testing.assert_array_equal(np.asarray(disk_result.obs["dpt_pseudotime"]),
+                                  np.asarray(mem.obs["dpt_pseudotime"]))
+    for key in ("connectivities", "connectivities_tree"):
+        assert (disk_result.uns["paga"][key] != mem.uns["paga"][key]).nnz == 0, key
+    ad = disk_result.to_anndata()
+    np.testing.assert_array_equal(ad.obsm["X_diffmap"], mem.obsm["X_diffmap"])
+    np.testing.assert_array_equal(ad.obs["dpt_pseudotime"], np.asarray(mem.obs["dpt_pseudotime"]))

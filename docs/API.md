@@ -781,9 +781,9 @@ The method is Scrublet (Wolock, Lopez and Klein 2019), as its reference implemen
 ## `ps.tl`
 
 Tools on the neighbour graph and the clusters: `leiden`, `umap`, markers (`rank_genes_groups`),
-gene-set enrichment (`gsea`, `ora`), annotation and curation, `paris`, `paga`, `dpt`, and
-comparisons of conditions (`compare_conditions`, `compare_proportions`) and of analyses
-(`compare_analyses`).
+gene-set enrichment (`gsea`, `ora`), annotation and curation, `paris`, trajectories (`diffmap`,
+`dpt`, `paga`, `graph_pseudotime`, `cluster_connectivity`), and comparisons of conditions
+(`compare_conditions`, `compare_proportions`) and of analyses (`compare_analyses`).
 
 ### `ps.tl.annotate`
 
@@ -849,6 +849,23 @@ Writes the names to `obs[key_added]`, with `_ontology_id`, `_score`, `_cell` (ea
 | `method` | str \| None | `None` | The earlier name of `source`. |
 
 **Returns:** One row per cluster: `cell_type`, `ontology_id`, `score`, `runner_up` and its score, `support` (the share of the cluster's cells scoring above zero for the type), `note` and `also` (groups of cells scoring highest for another type).
+
+### `ps.tl.cluster_connectivity`
+
+```python
+ps.tl.cluster_connectivity(adata: AnnData, groupby: str = 'leiden') -> None
+```
+
+Edges of the neighbor graph between each pair of clusters, per cell.
+
+For two clusters, the number of neighbor-graph edges between them, counted in both directions, divided by the number of cells in the two; the diagonal is 1. It does not allow for how many edges chance would give. `tl.paga` does.
+
+Writes `uns['cluster_connectivity']`: `connectivities` (clusters by clusters), `cluster_sizes` and `groupby`.
+
+| argument | type | default | meaning |
+|---|---|---|---|
+| `adata` | AnnData | required | The analysis, after `pp.neighbors`. |
+| `groupby` | str | `'leiden'` | The `obs` column of numbered clusters, as `tl.leiden` writes it. |
 
 ### `ps.tl.compare_analyses`
 
@@ -931,22 +948,66 @@ Writes the table and the settings to `uns[key_added]`, with whether the design w
 
 **Returns:** A `pandas.DataFrame` with one row per cell type and condition, most significant first within each condition: `mean_proportion_reference` and `mean_proportion_condition` (the average share over the samples, unadjusted), `proportion_ratio` (the second over the first), `t`, `p_value` and `adj_p_value` (Benjamini-Hochberg, over the cell types of each condition). The sign of `t` says whether the share rose or fell, at equal values of the covariates.
 
-### `ps.tl.dpt`
+### `ps.tl.diffmap`
 
 ```python
-ps.tl.dpt(adata: AnnData, root: int = 0) -> None
+ps.tl.diffmap(adata: AnnData, n_comps: int = 15, seed: int = 0) -> None
 ```
 
-Pseudotime from a root cell: each cell's shortest-path distance from it.
+Diffusion map of the neighbor graph (Coifman & Lafon 2006).
 
-The paths run over the neighbor graph of `pp.neighbors`, with its distances as edge lengths and every edge usable in both directions. The distances are divided by the largest, so the root is at 0 and the farthest cell it reaches at 1; cells it cannot reach get `inf`. This is a graph distance; diffusion pseudotime (Haghverdi et al. 2016) is a different measure.
+The graph is `obsp['connectivities']` of `pp.neighbors`. It is corrected for the density of the cells and made into a symmetric transition matrix, as Scanpy's `diffmap` does. The components are that matrix's eigenvectors of largest absolute eigenvalue, listed by decreasing eigenvalue.
 
-Writes `obs['dpt_pseudotime']`, and `uns['dpt']` with the root and the number of cells reached.
+Each connected component of the graph has one eigenvalue 1, whose eigenvector is not a direction of change: the first column, or the first few when the graph is disconnected. Plots usually start from the next one.
+
+Writes `obsm['X_diffmap']` (cells by `n_comps`, float32), `uns['diffmap_evals']` and `uns['diffmap']`, the settings and a fingerprint of the graph used. Each eigenvector's entry of largest absolute value is positive, so signs can differ from Scanpy's. The result does not depend on the number of threads.
 
 | argument | type | default | meaning |
 |---|---|---|---|
 | `adata` | AnnData | required | The analysis, after `pp.neighbors`. |
-| `root` | int | `0` | Position of the root cell. |
+| `n_comps` | int | `15` | Number of components, at least 2 and fewer than the cells. |
+| `seed` | int | `0` | Seed of the eigensolver's start vector. |
+
+**Raises:** ValueError: If a cell has no neighbor, or `n_comps` does not fit. RuntimeError: If the eigensolver does not converge.
+
+### `ps.tl.dpt`
+
+```python
+ps.tl.dpt(adata: AnnData, root: int | str | None = None, n_dcs: int = 10) -> None
+```
+
+Diffusion pseudotime from a root cell (Haghverdi et al. 2016).
+
+The distance of each cell from the root over the first `n_dcs` components of `tl.diffmap`, divided by the largest, as Scanpy's `dpt` computes it. Components with eigenvalue below 0.9994 are weighted by `eval / (1 - eval)`; the others are taken as they are. No branches are detected: this gives one pseudotime, not a split of the cells into trajectories.
+
+Cells in another connected component of the graph than the root get `inf`, with a warning. Runs `diffmap` first when there is none, and again, with a warning, when the neighbor graph has changed since.
+
+Writes `obs['dpt_pseudotime']`, `uns['iroot']` (the root's position) and `uns['dpt']`.
+
+| argument | type | default | meaning |
+|---|---|---|---|
+| `adata` | AnnData | required | The analysis, after `pp.neighbors`. |
+| `root` | int \| str \| None | `None` | The root cell, as a position or a name in `obs_names`. `None` uses `uns['iroot']`. It is a position: after taking a subset of the cells, give `root` again. |
+| `n_dcs` | int | `10` | Diffusion components to use, at least 2. |
+
+**Raises:** ValueError: If no root is given and `uns['iroot']` is not set, or the components used do not vary around the root.
+
+### `ps.tl.graph_pseudotime`
+
+```python
+ps.tl.graph_pseudotime(adata: AnnData, root: int | str) -> None
+```
+
+Each cell's shortest-path distance from a root cell, over the graph.
+
+The paths run over the neighbor graph of `pp.neighbors`, with its distances as edge lengths and every edge usable in both directions. The distances are divided by the largest, so the root is at 0 and the farthest cell it reaches at 1; cells it cannot reach get `inf`. This is a graph distance. Diffusion pseudotime is `tl.dpt`.
+
+Writes `obs['graph_pseudotime']`, and `uns['graph_pseudotime']` with the root and the number of cells reached.
+
+| argument | type | default | meaning |
+|---|---|---|---|
+| `adata` | AnnData | required | The analysis, after `pp.neighbors`. |
+| `root` | int \| str | required | The root cell, as a position or a name in `obs_names`. |
 
 ### `ps.tl.gsea`
 
@@ -1044,16 +1105,18 @@ The significant genes are compared with each set by the upper tail of the hyperg
 ps.tl.paga(adata: AnnData, groupby: str = 'leiden') -> None
 ```
 
-A graph between clusters: how strongly the neighbor graph links each pair.
+PAGA: which groups of cells are connected (Wolf et al. 2019).
 
-For two clusters, the connectivity is the number of neighbor-graph edges between them, counted in both directions, divided by the number of cells in the two; the diagonal is 1. PAGA (Wolf et al. 2019) measures it differently, comparing the edges between two clusters with the number expected by chance.
+For two groups, the edges of the k-nearest-neighbor graph between them are compared with the number expected if edges fell at random. The connectivity is that ratio, at most 1. The tree keeps, for each connected set of groups, the links of largest connectivity that join it without a loop. This is PAGA's v1.2 model, Scanpy's default.
 
-Writes `uns['paga']`: `connectivities` (clusters by clusters), `cluster_sizes` and `groupby`.
+Writes `uns['paga']`: `connectivities` and `connectivities_tree` (sparse, groups by groups), `groups` and `groupby` (the column) and `cluster_sizes`; and `uns[f'{groupby}_sizes']`, which Scanpy's plot reads. Text values are ordered as Scanpy orders them, numbers in numeric order, and a categorical column keeps its categories.
 
 | argument | type | default | meaning |
 |---|---|---|---|
 | `adata` | AnnData | required | The analysis, after `pp.neighbors`. |
-| `groupby` | str | `'leiden'` | The `obs` column of numbered clusters, as `tl.leiden` writes it. |
+| `groupby` | str | `'leiden'` | A column of `obs` holding categories, names or numbers. |
+
+**Raises:** ValueError: If the column has missing values or fractions.
 
 ### `ps.tl.paris`
 

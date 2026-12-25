@@ -48,7 +48,7 @@ NAMESPACES = [
         ("Embedding", ["umap"]),
         ("Markers and cell types", ["rank_genes_groups", "score_genes", "auto_annotate",
                                     "annotate"]),
-        ("Trajectories", ["paga", "dpt"]),
+        ("Trajectories", ["diffmap", "dpt", "paga", "graph_pseudotime", "cluster_connectivity"]),
         ("Comparisons", ["compare_conditions", "compare_proportions", "compare_analyses"]),
         ("Gene-set enrichment", ["gsea", "ora"]),
     ]),

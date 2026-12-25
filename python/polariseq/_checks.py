@@ -106,6 +106,7 @@ MADE_BY = {
     "connectivities": "ps.pp.neighbors", "distances": "ps.pp.neighbors",
     "leiden": "ps.tl.leiden", "louvain": "ps.tl.leiden(method='fast')",
     "rank_genes_groups": "ps.tl.rank_genes_groups", "neighbors": "ps.pp.neighbors",
+    "X_diffmap": "ps.tl.diffmap",
 }
 
 

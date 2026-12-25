@@ -59,6 +59,8 @@ CASES = [
     ("full", lambda a: ps.tl.rank_genes_groups(a, groups=["999"]), KeyError, ["'999' not found in obs['leiden']"]),
     ("pca", lambda a: ps.tl.paga(a), KeyError, ["ps.pp.neighbors"]),
     ("full", lambda a: ps.tl.dpt(a, root=-5), ValueError, ["root=-5 is not a cell"]),
+    ("full", lambda a: ps.tl.dpt(a), ValueError, ["no root cell", "uns['iroot']"]),
+    ("pca", lambda a: ps.tl.diffmap(a), KeyError, ["adata.obsp['connectivities']", "ps.pp.neighbors"]),
     ("full", lambda a: ps.tl.compare_conditions(a, "condd", "ctrl", sample_key="donor"), KeyError,
      ["condition_key='condd'", "Did you mean 'cond'?"]),
     ("full", lambda a: ps.tl.compare_conditions(a, "cond", "control", sample_key="donor"), KeyError,

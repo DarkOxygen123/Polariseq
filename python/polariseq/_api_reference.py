@@ -315,7 +315,8 @@ def reference() -> str:
                    "(`harmony_integrate`), the neighbour graph."),
             ("tl", "Tools on the neighbour graph and the clusters: `leiden`, `umap`, markers "
                    "(`rank_genes_groups`), gene-set enrichment (`gsea`, `ora`), annotation and "
-                   "curation, `paris`, `paga`, `dpt`, and "
+                   "curation, `paris`, trajectories (`diffmap`, `dpt`, `paga`, `graph_pseudotime`, "
+                   "`cluster_connectivity`), and "
                    "comparisons of conditions (`compare_conditions`, `compare_proportions`) and of "
                    "analyses (`compare_analyses`)."),
             ("get", "Tables taken out of an analysis.")):
