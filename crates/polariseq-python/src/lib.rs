@@ -1335,17 +1335,49 @@ fn integrate_datasets<'py>(
     Ok(dict)
 }
 
-/// Differential expression: rank genes per cluster vs rest. Takes the
+/// The ranking test named by Python's `method` argument.
+pub(crate) fn de_method(method: &str, tie_correct: bool) -> PyResult<polariseq_core::de::Method> {
+    match method {
+        "t-test" => Ok(polariseq_core::de::Method::TTest),
+        "wilcoxon" => Ok(polariseq_core::de::Method::Wilcoxon { tie_correct }),
+        other => Err(pyo3::exceptions::PyValueError::new_err(format!(
+            "method must be 't-test' or 'wilcoxon', not {other:?}"
+        ))),
+    }
+}
+
+/// Differential expression: rank genes per group against the rest, or
+/// against the group `reference`, by the Welch t-test or the Wilcoxon
+/// rank-sum test. Labels `>= n_groups` mark cells left out. Takes the
 /// Rust-owned sparse matrix by reference.
 #[pyfunction]
+#[pyo3(signature = (matrix, labels, n_groups, method="t-test", reference=None, tie_correct=false, max_entries=polariseq_core::de::RANK_SUM_ENTRIES))]
+#[allow(clippy::too_many_arguments)]
 fn rank_genes_groups<'py>(
     py: Python<'py>,
     matrix: PyRef<'py, PySparseMatrix>,
     labels: PyReadonlyArray1<'py, u32>,
     n_groups: usize,
+    method: &str,
+    reference: Option<usize>,
+    tie_correct: bool,
+    max_entries: usize,
 ) -> PyResult<Bound<'py, PyDict>> {
     let labels_vec: Vec<u32> = labels.as_slice()?.to_vec();
-    let result = polariseq_core::de::rank_genes_groups(&matrix.inner, &labels_vec, n_groups)
+    let method = de_method(method, tie_correct)?;
+    let inner = &matrix.inner;
+    let result = py
+        .detach(|| {
+            polariseq_core::de::rank_genes_groups_blocks(
+                inner,
+                &labels_vec,
+                n_groups,
+                method,
+                reference,
+                None,
+                max_entries,
+            )
+        })
         .map_err(|e| PyRuntimeError::new_err(format!("DE failed: {e}")))?;
 
     de_result_dict(py, &result)
@@ -1378,11 +1410,13 @@ pub(crate) fn de_result_dict<'py>(
 /// Marker ranking for a matrix that stays in its file: per-cluster
 /// statistics of the normalized, log-transformed matrix streamed from
 /// `path` (rows normalized over the genes in `gene_keep`), then the same
-/// Welch test as the in-memory `rank_genes_groups`. Labels `>= n_groups`
+/// test as the in-memory `rank_genes_groups`; Wilcoxon rank sums take
+/// further streamed passes, each holding at most `max_entries` values. Labels `>= n_groups`
 /// mark cells left out (filtered in quality control). Gene indices refer to
 /// the file's genes.
 #[pyfunction]
-#[pyo3(signature = (path, labels, n_groups, target_sum, gene_keep=None))]
+#[pyo3(signature = (path, labels, n_groups, target_sum, gene_keep=None, method="t-test", reference=None, tie_correct=false, max_entries=polariseq_core::de::RANK_SUM_ENTRIES))]
+#[allow(clippy::too_many_arguments)]
 fn rank_genes_groups_file<'py>(
     py: Python<'py>,
     path: &str,
@@ -1390,24 +1424,30 @@ fn rank_genes_groups_file<'py>(
     n_groups: usize,
     target_sum: f32,
     gene_keep: Option<PyReadonlyArray1<'py, bool>>,
+    method: &str,
+    reference: Option<usize>,
+    tie_correct: bool,
+    max_entries: usize,
 ) -> PyResult<Bound<'py, PyDict>> {
+    let method = de_method(method, tie_correct)?;
     let labels_vec: Vec<u32> = labels.as_slice()?.to_vec();
     let keep: Option<Vec<bool>> = match gene_keep {
         Some(k) => Some(k.as_slice()?.to_vec()),
         None => None,
     };
     let result = py
-        .detach(|| -> Result<polariseq_core::de::DeResult, String> {
-            let stats = polariseq_io::lazy_compute::streaming_cluster_stats_normalized_masked(
+        .detach(|| {
+            polariseq_io::lazy_compute::streaming_rank_genes_groups(
                 path,
                 &labels_vec,
                 n_groups,
                 target_sum,
                 keep.as_deref(),
+                method,
+                reference,
+                max_entries,
             )
-            .map_err(|e| format!("streaming statistics failed: {e}"))?;
-            polariseq_core::de::rank_genes_groups_from_stats(&stats, keep.as_deref())
-                .map_err(|e| format!("DE failed: {e}"))
+            .map_err(|e| format!("DE failed: {e}"))
         })
         .map_err(PyRuntimeError::new_err)?;
     de_result_dict(py, &result)

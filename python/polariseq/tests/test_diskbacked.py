@@ -241,17 +241,21 @@ def test_filter_genes_counts_the_cells_left_after_filter_cells() -> None:
 
 # ── Marker genes of an out-of-core result ──
 
-def test_rank_genes_groups_out_of_core_matches_in_memory(disk_qc) -> None:
+@pytest.mark.parametrize(("method", "against"), [("t-test", "rest"), ("wilcoxon", "rest"),
+                                                ("wilcoxon", "first")])
+def test_rank_genes_groups_out_of_core_matches_in_memory(disk_qc, method, against) -> None:
     """The matrix of an out-of-core result stays in its file; markers are
-    ranked from statistics streamed with the analysis's normalization and
-    gene filter, and must match the in-memory ranking of the same cells,
-    genes and clusters."""
-    ps.tl.rank_genes_groups(disk_qc, groupby="leiden", n_genes=25)
+    ranked from values streamed with the analysis's normalization and gene
+    filter, and must match the in-memory ranking of the same cells, genes
+    and clusters, by either test, against the rest or one cluster."""
+    reference = "rest" if against == "rest" else sorted(map(str, np.unique(disk_qc.obs["leiden"])))[0]
+    kw = {"method": method, "reference": reference, "n_genes": 25}
+    ps.tl.rank_genes_groups(disk_qc, groupby="leiden", **kw)
     mem = _in_memory_qc()
     ps.pp.normalize_total(mem, target_sum=1e4)
     ps.pp.log1p(mem)
     mem.obs["leiden"] = np.asarray(disk_qc.obs["leiden"])
-    ps.tl.rank_genes_groups(mem, groupby="leiden", n_genes=25)
+    ps.tl.rank_genes_groups(mem, groupby="leiden", **kw)
     got, want = disk_qc.uns["rank_genes_groups"], mem.uns["rank_genes_groups"]
     assert set(got) == set(want) and len(got) >= 2
     for g in want:

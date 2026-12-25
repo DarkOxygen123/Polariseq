@@ -956,22 +956,29 @@ Writes the tree to `uns[key_added]['dendrogram']` (in the layout of SciPy's `lin
 ### `ps.tl.rank_genes_groups`
 
 ```python
-ps.tl.rank_genes_groups(adata: AnnData, groupby: str = 'leiden', *, groups: list[str] | None = None, reference: str = 'rest', n_genes: int = 50) -> None
+ps.tl.rank_genes_groups(adata: AnnData, groupby: str = 'leiden', *, groups: list[str] | None = None, reference: str = 'rest', n_genes: int = 50, method: str = 't-test', tie_correct: bool = False) -> None
 ```
 
 Find the marker genes of each group.
 
-Compares each group's cells with all other cells (`reference="rest"`) or with one group, gene by gene, with Welch's t-test (Welch 1947) as Scanpy's `rank_genes_groups(method="t-test")` does, and ranks the genes by their t-statistic. P-values are adjusted for the number of genes tested (Benjamini and Hochberg 1995).
+Compares each group's cells with all other cells (`reference="rest"`) or with one group, gene by gene, and ranks the genes by the test statistic. Two tests are offered, both computed as Scanpy's `rank_genes_groups` computes them:
 
-Writes `uns['rank_genes_groups']` (for each group, the top genes with their scores, log fold changes and p-values) and `uns['rank_genes_groups_params']`. `ps.get.markers` turns it into a table. To compare conditions with donors as replicates, use `compare_conditions`.
+- `"t-test"`: Welch's t-test (Welch 1947), p-values from the t distribution with Welch's degrees of freedom.
+- `"wilcoxon"`: the Wilcoxon rank-sum test (Mann and Whitney 1947), z-scores from the normal approximation. Ranks need every value of a gene at once, so on a matrix that stays on disk the values are streamed for a run of genes at a time.
+
+Log fold changes are `log2` of the ratio of the group means of `expm1` of the data. P-values are adjusted over all genes (Benjamini and Hochberg 1995).
+
+Writes `uns['rank_genes_groups']` (for each group, the top genes with their scores, log fold changes, p-values and the share of cells expressing them) and `uns['rank_genes_groups_params']`. `ps.get.markers` turns it into a table. To compare conditions with donors as replicates, use `compare_conditions`.
 
 | argument | type | default | meaning |
 |---|---|---|---|
 | `adata` | AnnData | required | The analysis, log-normalized. |
 | `groupby` | str | `'leiden'` | The `obs` column of the groups: clusters, or any labels. |
-| `groups` | list[str] \| None | `None` | The groups to rank (default: all but the reference). |
+| `groups` | list[str] \| None | `None` | The groups to rank (default: all but the reference). With `reference="rest"` the other groups still count as the rest. |
 | `reference` | str | `'rest'` | `"rest"`, or the group the others are compared with. |
 | `n_genes` | int | `50` | How many top genes to keep per group. |
+| `method` | str | `'t-test'` | `"t-test"` or `"wilcoxon"`. |
+| `tie_correct` | bool | `False` | For `"wilcoxon"`, correct the variance for tied values, as Scanpy's `tie_correct=True` does. |
 
 ### `ps.tl.score_genes`
 
@@ -1050,7 +1057,7 @@ Tables taken out of an analysis.
 ### `ps.get.markers`
 
 ```python
-ps.get.markers(adata: AnnData, n: int = 10, *, groups: list | None = None, wide: bool = False) -> Any
+ps.get.markers(adata: AnnData, n: int = 10, *, groups: list | None = None, wide: bool = False, min_logfoldchange: float | None = None, min_pct: float | None = None, max_pval_adj: float | None = None) -> Any
 ```
 
 The top marker genes of each cluster, as a table.
@@ -1063,6 +1070,9 @@ Reads what `tl.rank_genes_groups` found. The long table has one row per cluster 
 | `n` | int | `10` | Genes per cluster. |
 | `groups` | list \| None | `None` | The clusters to include (default: all that were ranked). |
 | `wide` | bool | `False` | One column of gene names per cluster. |
+| `min_logfoldchange` | float \| None | `None` | Keep genes whose log2 fold change is at least this. |
+| `min_pct` | float \| None | `None` | Keep genes expressed in at least this share of the cluster's cells. |
+| `max_pval_adj` | float \| None | `None` | Keep genes whose adjusted p-value is at most this. The filters apply before the top `n` are taken, to the genes `rank_genes_groups` stored (its `n_genes`). |
 
 **Returns:** A `pandas.DataFrame`: `group`, `rank`, `gene`, `score`, `logfoldchange`, `pval_adj` and `pct` (the share of the cluster's cells expressing the gene); with `wide=True`, one column of gene names per cluster.
 

@@ -13,6 +13,7 @@ use polariseq_core::rowblocks::RowBlocks;
 
 use crate::stream::H5adStream;
 use crate::Result;
+use polariseq_core::de::{rank_genes_groups_blocks, DeResult, Method};
 
 /// Per-cluster, per-gene statistics for the matrix in `path`.
 ///
@@ -108,6 +109,18 @@ pub fn streaming_cluster_stats_normalized_masked(
     target_sum: f32,
     gene_keep: Option<&[bool]>,
 ) -> Result<ClusterStats> {
+    let stream = open_checked(path, labels, gene_keep)?;
+    // Pass 1: row totals (summed as `normalize_total` sums them); pass 2:
+    // accumulate the normalized view.
+    let totals = row_totals_blocks(&stream, gene_keep);
+    let scale = NormalizedView::scale_from_totals(&totals, target_sum);
+    let view = NormalizedView::new(&stream, scale, true);
+    Ok(cluster_stats_blocks(&view, labels, n_clusters))
+}
+
+/// Open `path` for streaming, checking `labels` and `gene_keep` against its
+/// shape.
+fn open_checked(path: &str, labels: &[u32], gene_keep: Option<&[bool]>) -> Result<H5adStream> {
     let stream = H5adStream::open(path)?;
     if labels.len() != stream.n_rows() {
         return Err(crate::IoError::InvalidLayout(format!(
@@ -128,12 +141,44 @@ pub fn streaming_cluster_stats_normalized_masked(
     if stream.n_rows() > 0 {
         crate::lazy::read_rows_any(path, 0, 1)?;
     }
-    // Pass 1: row totals (summed as `normalize_total` sums them); pass 2:
-    // accumulate the normalized view.
+    Ok(stream)
+}
+
+/// Marker genes of a matrix that stays in its file: the normalized,
+/// log-transformed view of `streaming_cluster_stats_normalized_masked`,
+/// ranked by `method` against the rest or a `reference` group
+/// (`polariseq_core::de::rank_genes_groups_blocks`). Gene indices refer to
+/// the file's genes.
+///
+/// # Errors
+/// Returns [`crate::IoError`] if the file cannot be read, if `labels` or
+/// `gene_keep` do not match its shape, or if the ranking is refused (no cell
+/// left, a reference that is not a group).
+#[allow(clippy::too_many_arguments)]
+pub fn streaming_rank_genes_groups(
+    path: &str,
+    labels: &[u32],
+    n_clusters: usize,
+    target_sum: f32,
+    gene_keep: Option<&[bool]>,
+    method: Method,
+    reference: Option<usize>,
+    max_entries: usize,
+) -> Result<DeResult> {
+    let stream = open_checked(path, labels, gene_keep)?;
     let totals = row_totals_blocks(&stream, gene_keep);
     let scale = NormalizedView::scale_from_totals(&totals, target_sum);
     let view = NormalizedView::new(&stream, scale, true);
-    Ok(cluster_stats_blocks(&view, labels, n_clusters))
+    rank_genes_groups_blocks(
+        &view,
+        labels,
+        n_clusters,
+        method,
+        reference,
+        gene_keep,
+        max_entries,
+    )
+    .map_err(|e| crate::IoError::Rejected(e.to_string()))
 }
 
 #[cfg(test)]

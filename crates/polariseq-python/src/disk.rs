@@ -24,8 +24,8 @@ use std::sync::Arc;
 use numpy::{IntoPyArray, PyArray1, PyArray2, PyReadonlyArray1};
 use polariseq_core::file_matrix::FileCsr;
 use polariseq_core::preprocess::{
-    cluster_stats_blocks, gene_mean_var_blocks, hvg_seurat, qc_metrics_blocks, qc_metrics_groups,
-    row_totals_blocks, FilteredCols, FilteredRows, NormalizedView,
+    gene_mean_var_blocks, hvg_seurat, qc_metrics_blocks, qc_metrics_groups, row_totals_blocks,
+    FilteredCols, FilteredRows, NormalizedView,
 };
 use polariseq_core::rowblocks::RowBlocks;
 use polariseq_core::{pca::pca_blocks, PcaOptions};
@@ -694,13 +694,19 @@ impl PyDiskMatrix {
     }
 
     /// Marker ranking of the current matrix by groups of the current cells,
-    /// with the Welch test of the in-memory `rank_genes_groups`.
+    /// with the test of the in-memory `rank_genes_groups`.
+    #[pyo3(signature = (labels, n_groups, method="t-test", reference=None, tie_correct=false, max_entries=polariseq_core::de::RANK_SUM_ENTRIES))]
     fn rank_genes_groups<'py>(
         &self,
         py: Python<'py>,
         labels: PyReadonlyArray1<'py, u32>,
         n_groups: usize,
+        method: &str,
+        reference: Option<usize>,
+        tie_correct: bool,
+        max_entries: usize,
     ) -> PyResult<Bound<'py, PyDict>> {
+        let method = crate::de_method(method, tie_correct)?;
         let labels = labels.as_slice()?.to_vec();
         if labels.len() != self.n_rows_kept {
             return Err(PyValueError::new_err(format!(
@@ -711,10 +717,17 @@ impl PyDiskMatrix {
         }
         let result = py
             .detach(|| {
-                let stats = self.with_view(&self.csr, true, |v| {
-                    cluster_stats_blocks(v, &labels, n_groups)
-                });
-                polariseq_core::de::rank_genes_groups_from_stats(&stats, None)
+                self.with_view(&self.csr, true, |v| {
+                    polariseq_core::de::rank_genes_groups_blocks(
+                        v,
+                        &labels,
+                        n_groups,
+                        method,
+                        reference,
+                        None,
+                        max_entries,
+                    )
+                })
             })
             .map_err(|e| PyRuntimeError::new_err(format!("DE failed: {e}")))?;
         de_result_dict(py, &result)
