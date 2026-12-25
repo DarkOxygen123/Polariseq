@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Quality control from the data.** `ps.pp.filter_cells(nmads=5)` removes cells whose counts,
+  detected genes or mitochondrial share lie that many median absolute deviations from the median, as
+  scater's `isOutlier` does; `batch_key` judges each sample against its own median. `calculate_qc_metrics`
+  now also writes `pct_counts_ribo` and `pct_counts_hb`, from the same single pass that already counted
+  mitochondrial genes, out of core too. Gene names match in any case, so `mito_prefix="MT-"` now also finds
+  mouse `mt-` genes.
+
 - **Gene scores use expression-matched controls.** `ps.tl.score_genes` drew its control genes at
   random from all genes, so a set of highly expressed genes scored high in every cell. Controls now
   come from the same expression bins as the set's genes, as in Seurat and Scanpy. The bins and draws

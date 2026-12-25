@@ -24,14 +24,14 @@ use std::sync::Arc;
 use numpy::{IntoPyArray, PyArray1, PyArray2, PyReadonlyArray1};
 use polariseq_core::file_matrix::FileCsr;
 use polariseq_core::preprocess::{
-    cluster_stats_blocks, gene_mean_var_blocks, hvg_seurat, qc_metrics_blocks, row_totals_blocks,
-    FilteredCols, FilteredRows, NormalizedView,
+    cluster_stats_blocks, gene_mean_var_blocks, hvg_seurat, qc_metrics_blocks, qc_metrics_groups,
+    row_totals_blocks, FilteredCols, FilteredRows, NormalizedView,
 };
 use polariseq_core::rowblocks::RowBlocks;
 use polariseq_core::{pca::pca_blocks, PcaOptions};
 use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PySlice, PyTuple};
+use pyo3::types::{PyDict, PyList, PySlice, PyTuple};
 
 use crate::{de_result_dict, flat_to_pyarray2};
 
@@ -402,24 +402,40 @@ impl PyDiskMatrix {
 
     /// Per-cell and per-gene QC of the current matrix, as
     /// `SparseMatrix.qc_metrics`.
-    #[pyo3(signature = (mito=None))]
+    ///
+    /// `groups` labels each gene 0 (no group) or k (group k, from 1); the per-cell counts of each
+    /// group come back as `group_counts`, a list in group order, from the same pass.
+    #[pyo3(signature = (mito=None, groups=None))]
     fn qc_metrics<'py>(
         &self,
         py: Python<'py>,
         mito: Option<PyReadonlyArray1<'py, bool>>,
+        groups: Option<PyReadonlyArray1<'py, u8>>,
     ) -> PyResult<Bound<'py, PyDict>> {
         let mask: Option<Vec<bool>> = mito.map(|m| m.as_array().to_vec());
-        if let Some(m) = &mask {
-            if m.len() != self.n_cols_kept {
-                return Err(PyValueError::new_err(format!(
-                    "mito mask has length {}, expected {}",
-                    m.len(),
-                    self.n_cols_kept
-                )));
+        let labels: Option<Vec<u8>> = groups.map(|g| g.as_array().to_vec());
+        for (what, len) in [
+            ("mito mask", mask.as_ref().map(Vec::len)),
+            ("groups", labels.as_ref().map(Vec::len)),
+        ] {
+            if let Some(len) = len {
+                if len != self.n_cols_kept {
+                    return Err(PyValueError::new_err(format!(
+                        "{what} has length {len}, expected {}",
+                        self.n_cols_kept
+                    )));
+                }
             }
         }
-        let qc = py
-            .detach(|| self.with_view(&self.csr, true, |v| qc_metrics_blocks(v, mask.as_deref())));
+        if mask.is_some() && labels.is_some() {
+            return Err(PyValueError::new_err("give mito or groups, not both"));
+        }
+        let (qc, group_counts) = py.detach(|| {
+            self.with_view(&self.csr, true, |v| match &labels {
+                Some(l) => qc_metrics_groups(v, Some(l)),
+                None => (qc_metrics_blocks(v, mask.as_deref()), Vec::new()),
+            })
+        });
         let d = PyDict::new(py);
         d.set_item("n_counts", qc.n_counts.into_pyarray(py))?;
         d.set_item("n_genes", qc.n_genes.into_pyarray(py))?;
@@ -429,6 +445,11 @@ impl PyDiskMatrix {
         }
         d.set_item("gene_n_cells", qc.gene_n_cells.into_pyarray(py))?;
         d.set_item("gene_total_counts", qc.gene_total_counts.into_pyarray(py))?;
+        let groups = PyList::empty(py);
+        for g in group_counts {
+            groups.append(g.into_pyarray(py))?;
+        }
+        d.set_item("group_counts", groups)?;
         Ok(d)
     }
 

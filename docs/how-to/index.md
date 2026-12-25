@@ -11,6 +11,7 @@ in [Getting started](../QUICKSTART.md).
 
 **Cleaning and integration**
 
+- [Remove low-quality cells](quality-control.md)
 - [Remove doublets](doublets.md)
 - [Correct for batches](batches.md)
 

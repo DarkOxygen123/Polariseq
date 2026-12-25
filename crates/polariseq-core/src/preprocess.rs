@@ -44,7 +44,8 @@ pub struct QcMetrics {
     pub gene_total_counts: Vec<f64>,
 }
 
-/// `(block_idx, n_counts, n_genes, mt_counts)` for one block of rows.
+/// `(block_idx, n_counts, n_genes, group_counts)` for one block of rows; the group counts are
+/// row-major, `n_groups` per row.
 type CellBlock = (usize, Vec<f32>, Vec<u32>, Vec<f32>);
 
 /// Quality control metrics of every cell and gene, in one parallel pass over
@@ -72,7 +73,30 @@ pub fn qc_metrics(m: &CsrMatrix, mito: Option<&[bool]>) -> QcMetrics {
 /// Panics if a gene index exceeds `mito.len()` when `mito` is provided.
 #[must_use]
 pub fn qc_metrics_blocks(src: &dyn RowBlocks, mito: Option<&[bool]>) -> QcMetrics {
+    let labels: Option<Vec<u8>> = mito.map(|m| m.iter().map(|&b| u8::from(b)).collect());
+    let (mut qc, mut groups) = qc_metrics_groups(src, labels.as_deref());
+    // An all-false mask has no group 1: its counts are zero, as they always were.
+    let n = qc.n_counts.len();
+    qc.mt_counts = labels.map(|_| groups.pop().unwrap_or_else(|| vec![0.0; n]));
+    qc
+}
+
+/// [`qc_metrics_blocks`] with any number of gene groups (mitochondrial, ribosomal,
+/// haemoglobin, ...) counted in the same single pass.
+///
+/// `groups[g]` is 0 for a gene in no group and `k` for a gene in group `k` (from 1). Returns the
+/// metrics (with `mt_counts` left `None`) and, for each group `1..=max(groups)` in order, the
+/// per-cell sum of that group's counts. Each cell's sums are added in stored order, so the result is
+/// the same for any source and thread count.
+///
+/// # Panics
+/// Panics if a gene index exceeds `groups.len()` when `groups` is provided.
+#[must_use]
+pub fn qc_metrics_groups(src: &dyn RowBlocks, groups: Option<&[u8]>) -> (QcMetrics, Vec<Vec<f32>>) {
     let (nrows, ncols) = (src.n_rows(), src.n_cols());
+    let n_groups = groups
+        .and_then(|g| g.iter().max().copied())
+        .map_or(0, usize::from);
 
     // Gene accumulators: (n_cells, total) folded in block order.
     let genes: BlockFold<(Vec<u32>, Vec<f64>)> = BlockFold::new(|(a_n, a_t), (b_n, b_t)| {
@@ -89,14 +113,15 @@ pub fn qc_metrics_blocks(src: &dyn RowBlocks, mito: Option<&[bool]>) -> QcMetric
     src.for_each_block(ROW_BLOCK, &|off, blk| {
         let mut n_counts = Vec::with_capacity(blk.n_rows);
         let mut n_genes = Vec::with_capacity(blk.n_rows);
-        let mut mt = Vec::with_capacity(if mito.is_some() { blk.n_rows } else { 0 });
+        let mut grp = Vec::with_capacity(blk.n_rows * n_groups);
+        let mut row_grp = vec![0.0_f64; n_groups];
         let mut gene_n = vec![0_u32; ncols];
         let mut gene_total = vec![0.0_f64; ncols];
         for i in 0..blk.n_rows {
             let (s, e) = (blk.indptr[i] as usize, blk.indptr[i + 1] as usize);
             let mut sum = 0.0_f64;
             let mut expressed = 0_u32;
-            let mut mt_sum = 0.0_f64;
+            row_grp.fill(0.0);
             for (&c, &v) in blk.indices[s..e].iter().zip(&blk.data[s..e]) {
                 let c = c as usize;
                 let v64 = f64::from(v);
@@ -106,23 +131,22 @@ pub fn qc_metrics_blocks(src: &dyn RowBlocks, mito: Option<&[bool]>) -> QcMetric
                     expressed += 1;
                     gene_n[c] += 1;
                 }
-                if let Some(mask) = mito {
-                    if mask[c] {
-                        mt_sum += v64;
+                if let Some(labels) = groups {
+                    let k = usize::from(labels[c]);
+                    if k > 0 {
+                        row_grp[k - 1] += v64;
                     }
                 }
             }
             n_counts.push(sum as f32);
             n_genes.push(expressed);
-            if mito.is_some() {
-                mt.push(mt_sum as f32);
-            }
+            grp.extend(row_grp.iter().map(|&x| x as f32));
         }
         genes.store(off, (gene_n, gene_total));
         cells
             .lock()
             .expect("qc cell blocks poisoned")
-            .push((off, n_counts, n_genes, mt));
+            .push((off, n_counts, n_genes, grp));
     });
 
     // Stitch per-block cell vectors back into row order.
@@ -130,24 +154,27 @@ pub fn qc_metrics_blocks(src: &dyn RowBlocks, mito: Option<&[bool]>) -> QcMetric
     blocks.sort_unstable_by_key(|b| b.0);
     let mut n_counts = Vec::with_capacity(nrows);
     let mut n_genes = Vec::with_capacity(nrows);
-    let mut mt_counts = mito.map(|_| Vec::with_capacity(nrows));
-    for (_, nc, ng, mt) in blocks {
+    let mut group_counts: Vec<Vec<f32>> = vec![Vec::with_capacity(nrows); n_groups];
+    for (_, nc, ng, grp) in blocks {
         n_counts.extend(nc);
         n_genes.extend(ng);
-        if let Some(out) = mt_counts.as_mut() {
-            out.extend(mt);
+        for row in grp.chunks_exact(n_groups.max(1)) {
+            for (out, &x) in group_counts.iter_mut().zip(row) {
+                out.push(x);
+            }
         }
     }
     let (gene_n_cells, gene_total_counts) =
         genes.finish((vec![0_u32; ncols], vec![0.0_f64; ncols]));
 
-    QcMetrics {
+    let qc = QcMetrics {
         n_counts,
         n_genes,
-        mt_counts,
+        mt_counts: None,
         gene_n_cells,
         gene_total_counts,
-    }
+    };
+    (qc, group_counts)
 }
 
 /// Per-row totals over the columns whose flag is true (every column when
@@ -1453,6 +1480,28 @@ mod tests {
             cluster_stats_blocks(&view, &labels, 5),
             cluster_stats_blocks(&sub, &labels, 5)
         );
+    }
+
+    #[test]
+    fn qc_groups_equal_one_mask_at_a_time() {
+        // Three groups in one pass give, bit for bit, what three separate single-mask passes give.
+        let m = counts_matrix(9_000, 41, 0xbead_cafe);
+        let labels: Vec<u8> = (0..41).map(|j| [0, 1, 2, 3, 0][j % 5]).collect();
+        let (qc, groups) = super::qc_metrics_groups(&m, Some(&labels));
+        assert_eq!(groups.len(), 3);
+        assert!(qc.mt_counts.is_none());
+        for (k, got) in groups.iter().enumerate() {
+            let mask: Vec<bool> = labels.iter().map(|&l| usize::from(l) == k + 1).collect();
+            let want = legacy::qc_metrics(&m, Some(&mask)).mt_counts.unwrap();
+            assert_eq!(got.len(), want.len());
+            for (x, y) in got.iter().zip(&want) {
+                assert_eq!(x.to_bits(), y.to_bits(), "group {}", k + 1);
+            }
+        }
+        // No groups, and an all-false mito mask, keep their old results.
+        assert_eq!(super::qc_metrics_groups(&m, None).1.len(), 0);
+        let none = super::qc_metrics(&m, Some(&[false; 41]));
+        assert!(none.mt_counts.unwrap().iter().all(|&x| x == 0.0));
     }
 
     #[test]
