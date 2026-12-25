@@ -53,6 +53,7 @@ nav:
       - Read several files as one dataset: how-to/several-files.md
       - Remove low-quality cells: how-to/quality-control.md
       - Remove doublets: how-to/doublets.md
+      - Choose variable genes from raw counts: how-to/variable-genes.md
       - Correct for batches: how-to/batches.md
       - Compare conditions: how-to/compare-conditions.md
       - Find marker genes: how-to/markers.md

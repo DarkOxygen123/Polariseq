@@ -2312,14 +2312,17 @@ class _Preprocessing:
         n_bins: int | None = None,
         lowess_frac: float = 0.1,
         include: list[str] | None = None,
+        batch_key: str | None = None,
+        span: float = 0.3,
     ) -> None:
         """Select the genes that vary most between cells.
 
         Ranks the genes by how much more variable they are than genes of similar mean expression and
         marks the top ``n_top_genes`` in ``var['highly_variable']``. With ``subset=True`` only those genes
-        are kept, as most analyses do before PCA. Run it on log-normalized data.
+        are kept, as most analyses do before PCA. Run it on log-normalized data, or on raw counts for
+        ``'seurat_v3'``.
 
-        Two rankings:
+        Three rankings:
 
         - ``flavor='seurat'``: Seurat's dispersion method (Satija et al. 2015), computed step for step as
           Scanpy computes it, so the selected genes agree with Scanpy's on the same data. Writes
@@ -2328,6 +2331,15 @@ class _Preprocessing:
           a smooth curve (LOWESS) is fitted through each bin's least variable gene, and genes are ranked
           by their variance above that curve. Writes ``var['log_mean']``, ``var['log_var']``,
           ``var['corrected_var']`` and ``var['detected']``.
+        - ``flavor='seurat_v3'``: Seurat v3's normalized variance (Stuart et al. 2019), computed as Scanpy
+          computes it. It reads the raw counts, wherever they are held, so it can run before or after
+          normalization. Within each batch a LOESS curve of log variance against log mean gives each gene
+          an expected spread; counts are capped at mean + spread × √cells, and genes are ranked by the
+          variance of the capped counts over the expected one. With ``batch_key``, genes are ordered by
+          their median rank over the batches where they make the top ``n_top_genes``, then by the number
+          of such batches (``'seurat_v3_paper'`` orders by the number of batches first). Writes
+          ``var['means']``, ``var['variances']``, ``var['variances_norm']``,
+          ``var['highly_variable_rank']`` and, with ``batch_key``, ``var['highly_variable_nbatches']``.
 
         In the default ``'polariseq'`` workflow, genes are ranked as ``'seurat'`` among those detected in
         more than 1% of the cells, so that genes seen in a handful of cells do not crowd out the
@@ -2336,7 +2348,7 @@ class _Preprocessing:
         Args:
             adata: The analysis, after ``log1p``.
             n_top_genes: The number of genes to select.
-            flavor: ``'seurat'`` or ``'scarf'``. Left out, the workflow decides (``ps.set_workflow``):
+            flavor: ``'seurat'``, ``'scarf'``, ``'seurat_v3'`` or ``'seurat_v3_paper'``. Left out, the workflow decides (``ps.set_workflow``):
                 ``'polariseq'`` ranks as ``'seurat'`` among the genes detected in more than 1% of the
                 cells, ``'scanpy'`` as ``'seurat'`` over every gene.
             subset: Keep only the selected genes.
@@ -2348,12 +2360,16 @@ class _Preprocessing:
             include: Genes to keep whatever the ranking says, by name. They are added to the top
                 ``n_top_genes`` and marked in ``var['included']``. A name that is not among the current
                 genes is an error that says why and suggests the closest names.
+            batch_key: ``'seurat_v3'`` only: an ``obs`` column of batches. Each batch gets its own curve
+                and ranking, and the rankings are combined.
+            span: ``'seurat_v3'`` only: the share of genes in each local fit of the LOESS curve.
 
         Examples:
             ```python
             ps.pp.highly_variable_genes(adata, n_top_genes=2000)
             ps.pl.highly_variable_genes(adata)
             ps.pp.highly_variable_genes(adata, n_top_genes=2000, subset=True, include=["CD8A"])
+            ps.pp.highly_variable_genes(adata, n_top_genes=3000, flavor="seurat_v3", batch_key="sample")
             ```
 
         See also:
@@ -2373,15 +2389,30 @@ class _Preprocessing:
             flavor = "seurat"
             if _WORKFLOW == "polariseq" and min_cells is None:
                 min_cells = int(0.01 * adata.n_obs)
-        if flavor not in ("seurat", "scarf"):
+        if flavor not in ("seurat", "scarf", "seurat_v3", "seurat_v3_paper"):
             raise NotImplementedError(
-                f"flavor={flavor!r} is not implemented; 'seurat' and 'scarf' are available"
+                f"flavor={flavor!r} is not implemented; 'seurat', 'scarf', 'seurat_v3' and "
+                "'seurat_v3_paper' are available"
             )
+        v3 = flavor in ("seurat_v3", "seurat_v3_paper")
+        if not v3 and batch_key is not None:
+            raise ValueError(f"highly_variable_genes: batch_key works with flavor='seurat_v3', not {flavor!r}")
+        if v3 and (min_cells is not None or n_bins is not None):
+            raise ValueError("highly_variable_genes: flavor='seurat_v3' ranks every gene and uses no mean "
+                             "bins, so it takes neither min_cells nor n_bins")
         adata = self._ensure_materialized(adata)
         forced = None
         if include is not None:
             forced = _checks.gene_positions(adata.var_names, include, what="include",
                                             source_names=_source_gene_names(adata))
+        if v3:
+            hvg_mask = _hvg_seurat_v3(adata, int(n_top_genes), flavor, batch_key, float(span))
+            if forced is not None:
+                X = adata.X if (_is_sparse(adata.X) or _is_disk(adata.X)) else None
+                hvg_mask = _add_included(adata, X, hvg_mask, forced, 0)
+            if subset:
+                _subset_genes(adata, hvg_mask)
+            return
         X = adata.X if (_is_sparse(adata.X) or _is_disk(adata.X)) else SparseMatrix.from_dense(
             np.ascontiguousarray(adata.X, dtype=np.float32)
         )
@@ -2407,18 +2438,8 @@ class _Preprocessing:
         if forced is not None:
             hvg_mask = _add_included(adata, X, hvg_mask, forced, floor)
 
-        # Auto-subset if requested (updates X, var, and var_names together).
         if subset:
-            if _is_disk(adata.X):
-                adata.X.retain_cols_mask(np.ascontiguousarray(hvg_mask, dtype=np.bool_))
-            else:
-                _set_x(adata, adata.X[:, hvg_mask])
-            adata.var = {k: np.asarray(v)[hvg_mask] for k, v in adata.var.items()}
-            adata._cols = _keep_positions(getattr(adata, "_cols", None), np.flatnonzero(hvg_mask))
-            if adata.var_names:
-                adata.var_names = [n for n, m in zip(adata.var_names, hvg_mask, strict=True) if m]
-            if hasattr(adata, "_n_vars"):
-                adata._n_vars = int(hvg_mask.sum())
+            _subset_genes(adata, hvg_mask)
 
     def pca(
         self,
@@ -4677,6 +4698,69 @@ def _source_gene_names(adata: Any) -> list[str] | None:
         return names
     except Exception:  # noqa: BLE001  (moved or unreadable: no distinction made)
         return None
+
+
+def _subset_genes(adata: Any, mask: np.ndarray) -> None:
+    """Keep only the genes in ``mask`` (X, var and var_names together)."""
+    if _is_disk(adata.X):
+        adata.X.retain_cols_mask(np.ascontiguousarray(mask, dtype=np.bool_))
+    else:
+        _set_x(adata, adata.X[:, mask])
+    adata.var = {k: np.asarray(v)[mask] for k, v in adata.var.items()}
+    adata._cols = _keep_positions(getattr(adata, "_cols", None), np.flatnonzero(mask))
+    if adata.var_names:
+        adata.var_names = [n for n, m in zip(adata.var_names, mask, strict=True) if m]
+    if hasattr(adata, "_n_vars"):
+        adata._n_vars = int(mask.sum())
+
+
+def _hvg_seurat_v3(adata: Any, n_top_genes: int, flavor: str, batch_key: str | None,
+                   span: float) -> np.ndarray:
+    """Seurat v3 selection from the raw counts; writes Scanpy's columns and returns the mask."""
+    from polariseq import _checks, _compare
+    from polariseq._polariseq import hvg_seurat_v3
+
+    if not span > 0:
+        raise ValueError(f"highly_variable_genes: span must be positive, not {span}")
+    n = adata.n_obs
+    if batch_key is None:
+        batch, n_batches = np.zeros(n, dtype=np.uint32), 1
+    else:
+        _checks.groups_column(adata, batch_key, what="highly_variable_genes", arg="batch_key")
+        cat = _compare.categorical(adata.obs[batch_key])
+        codes = np.asarray(cat.codes, dtype=np.int64)
+        if (codes < 0).any():
+            raise ValueError(f"highly_variable_genes: obs[{batch_key!r}] is missing for "
+                             f"{int((codes < 0).sum()):,} cells; give every cell a batch")
+        present, inv, sizes = np.unique(codes, return_inverse=True, return_counts=True)
+        lone = [str(cat.categories[c]) for c, k in zip(present, sizes, strict=True) if k < 2]
+        if lone:
+            raise ValueError(f"highly_variable_genes: batch {', '.join(map(repr, lone))} of "
+                             f"obs[{batch_key!r}] has one cell, so its gene variances are undefined; "
+                             "merge it into another batch or drop the cell")
+        batch, n_batches = inv.astype(np.uint32), len(present)
+    try:
+        src = _compare.raw_counts(adata)
+    except ValueError as e:
+        raise ValueError("highly_variable_genes(flavor='seurat_v3') needs the raw counts, and this "
+                         "matrix is normalized with no file to read them from: read the data with "
+                         "ps.read_h5ad, or select genes before normalize_total") from e
+    r = hvg_seurat_v3(src["source"], _compare._per_source_row(src, batch), n_batches, n_top_genes,
+                      span=span, paper=flavor == "seurat_v3_paper",
+                      # Scanpy takes batch moments from Welford's update; see Welford in hvg_v3.rs.
+                      welford=batch_key is not None, **_compare._file_args(src))
+    mask = np.asarray(r["mask"], dtype=bool)
+    adata.var["highly_variable"] = mask
+    adata.var["highly_variable_rank"] = np.asarray(r["highly_variable_rank"], dtype=np.float32)
+    adata.var["means"] = np.asarray(r["means"])
+    adata.var["variances"] = np.asarray(r["variances"])
+    adata.var["variances_norm"] = np.asarray(r["variances_norm"], dtype=np.float64)
+    if batch_key is not None:
+        adata.var["highly_variable_nbatches"] = np.asarray(r["highly_variable_nbatches"], dtype=np.int64)
+    adata.uns["hvg"] = {"flavor": flavor, "n_top_genes": int(r["n_hvg"]), "span": span}
+    if batch_key is not None:
+        adata.uns["hvg"]["batch_key"] = batch_key
+    return mask
 
 
 def _add_included(adata: Any, X: Any, hvg_mask: np.ndarray, forced: np.ndarray,

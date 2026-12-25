@@ -38,6 +38,7 @@ mod compare;
 mod disk;
 mod doublets;
 mod frame;
+mod hvg;
 mod sparse;
 mod writer;
 
@@ -1602,6 +1603,8 @@ fn _polariseq(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(compare::compare_cells, m)?)?;
     m.add_function(wrap_pyfunction!(compare::group_means, m)?)?;
     m.add_function(wrap_pyfunction!(compare::marker_scores, m)?)?;
+    m.add_function(wrap_pyfunction!(hvg::hvg_seurat_v3, m)?)?;
+    m.add_function(wrap_pyfunction!(hvg::loess_fit, m)?)?;
     m.add_function(wrap_pyfunction!(pca_dense, m)?)?;
     m.add_function(wrap_pyfunction!(pca_sparse, m)?)?;
     m.add_function(wrap_pyfunction!(pca_sparse_scaled, m)?)?;

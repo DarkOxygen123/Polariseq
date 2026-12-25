@@ -68,6 +68,45 @@ normalized again over the selected genes, and each gene is scaled before PCA.
 
 Python: [`ps.pp.highly_variable_genes`](api/pp/highly_variable_genes.md), [`ps.pp.renormalize`](api/pp/renormalize.md) · Rust: <a href="../rust/api/polariseq_core/preprocess/"><code>polariseq_core::preprocess</code></a>, <a href="../rust/api/polariseq_core/lowess/"><code>polariseq_core::lowess</code></a>
 
+### Seurat v3 gene selection
+
+*Based on the gene selection of Seurat v3 (Stuart et al. 2019), as Scanpy implements it
+(`flavor="seurat_v3"`). The curve is the LOESS of Cleveland, Grosse & Shyu (1992).*
+
+This ranking reads the raw counts. For each gene it takes the mean and variance of the counts, fits a
+LOESS curve of log variance against log mean, and reads each gene's expected spread off that curve.
+Counts are capped at mean + spread × √cells, so that a few extreme cells cannot make a gene look
+variable, and genes are ranked by the variance of the capped counts over the expected one. With
+`batch_key`, each batch gets its own curve and ranking, and genes are ordered by their median rank over
+the batches where they make the top `n_top_genes`.
+
+The LOESS is written in Rust and computed the way the netlib library behind scikit-misc computes it: the
+range of the means is split into cells, a local quadratic is fitted only at the cell corners, and each
+gene's value is joined between corners by a cubic. A local fit at every gene gives a slightly different
+curve, and so different genes.
+
+The curve jumps where two genes have the same mean, so the means must match Scanpy's to the last bit.
+Without batches Scanpy takes them as a sum over the cells; with `batch_key` it takes a running mean over
+each gene's nonzero counts in row order, which rounds differently. Polariseq takes the means the same way
+in each case. With the sum in batch mode, one curve value moved by up to 8 × 10⁻⁴ and 6 of 400 selected
+genes changed.
+
+On the 10,000-cell test file, against Scanpy 1.12.3 and scikit-misc 0.5.2, every gene's normalized
+variance agrees within 10⁻¹² relative and the 400 selected genes are the same, with and without three
+batches, for both flavors, in memory and out of core. Ranks can differ by one place, and only between
+genes whose normalized variances tie: Scanpy orders ties with numpy's unstable sort, whose order depends
+on the platform, while polariseq keeps the order of the genes.
+
+Three cases differ from Scanpy on purpose or by necessity:
+
+- The running mean follows the order of the rows, so the means match Scanpy's when the rows are in the
+  same order.
+- Scanpy computes a dense matrix's batch means another way, which polariseq does not repeat.
+- In a very small batch the local fit can be close to singular. scikit-misc stops there; polariseq keeps
+  the least-squares fit that its pseudo-inverse gives.
+
+Python: [`ps.pp.highly_variable_genes`](api/pp/highly_variable_genes.md) · Rust: <a href="../rust/api/polariseq_core/hvg_v3/"><code>polariseq_core::hvg_v3</code></a>, <a href="../rust/api/polariseq_core/loess/"><code>polariseq_core::loess</code></a>
+
 ### Randomized PCA
 
 *Based on Halko, Martinsson and Tropp (2011), with block Krylov iteration (Musco and Musco 2015).*
@@ -255,6 +294,8 @@ Python: [`ps.tl.compare_analyses`](api/tl/compare_analyses.md)
   (2016).
 - Cleveland, W. S. Robust locally weighted regression and smoothing scatterplots. *J. Am. Stat. Assoc.*
   74, 829–836 (1979).
+- Cleveland, W. S., Grosse, E. & Shyu, W. M. Local regression models. In *Statistical Models in S*
+  (eds Chambers, J. M. & Hastie, T. J.) ch. 8, 309–376 (Wadsworth & Brooks/Cole, 1992).
 - Dhapola, P. et al. Scarf enables a highly memory-efficient analysis of large-scale single-cell genomics
   data. *Nat. Commun.* 13, 4616 (2022).
 - Dong, W., Moses, C. & Li, K. Efficient k-nearest neighbor graph construction for generic similarity
@@ -297,6 +338,7 @@ Python: [`ps.tl.compare_analyses`](api/tl/compare_analyses.md)
   gene expression data. *Nat. Biotechnol.* 33, 495–502 (2015).
 - Smyth, G. K. Linear models and empirical Bayes methods for assessing differential expression in
   microarray experiments. *Stat. Appl. Genet. Mol. Biol.* 3, Article 3 (2004).
+- Stuart, T. et al. Comprehensive integration of single-cell data. *Cell* 177, 1888–1902 (2019).
 - Tirosh, I. et al. Dissecting the multicellular ecosystem of metastatic melanoma by single-cell RNA-seq.
   *Science* 352, 189–196 (2016).
 - Traag, V. A., Waltman, L. & van Eck, N. J. From Louvain to Leiden: guaranteeing well-connected

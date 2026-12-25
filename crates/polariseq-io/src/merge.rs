@@ -185,6 +185,65 @@ pub fn unit_sums(
     })
 }
 
+/// Each batch's cell count, sum and sum of squares per gene of the files'
+/// counts, each count capped at `cap[batch * n_cols + gene]` when a cap is
+/// given. `batch[i]` is the batch of the files' row `i`; rows whose batch is
+/// `n_batches` or more are skipped. With `welford`, the uncapped counts'
+/// Welford moments are kept too. Read in one sequential pass.
+///
+/// # Errors
+/// When a file cannot be read, or `batch` does not have one entry per row.
+#[allow(clippy::too_many_arguments)]
+pub fn batch_moments(
+    paths: &[String],
+    gene_maps: &[Vec<u32>],
+    n_cols: usize,
+    batch: &[u32],
+    n_batches: usize,
+    cap: Option<&[f64]>,
+    welford: bool,
+    block_rows: usize,
+) -> Result<polariseq_core::hvg_v3::BatchMoments> {
+    if cap.is_some_and(|c| c.len() != n_batches * n_cols) {
+        return Err(IoError::InvalidLayout(
+            "the caps need one value per batch and gene".into(),
+        ));
+    }
+    if welford && cap.is_some() {
+        return Err(IoError::InvalidLayout(
+            "Welford moments are of the uncapped counts".into(),
+        ));
+    }
+    let mut acc = if welford {
+        polariseq_core::hvg_v3::BatchMoments::with_welford(n_batches, n_cols)
+    } else {
+        polariseq_core::hvg_v3::BatchMoments::zeros(n_batches, n_cols)
+    };
+    let mut row = 0_usize;
+    let mut too_few = false;
+    let n_rows = for_each_block(paths, gene_maps, n_cols, block_rows, |d, ix, lens| {
+        let mut at = 0_usize;
+        for &l in lens {
+            let l = l as usize;
+            let Some(&b) = batch.get(row) else {
+                too_few = true;
+                return Ok(());
+            };
+            acc.add_row(b, &ix[at..at + l], &d[at..at + l], cap);
+            at += l;
+            row += 1;
+        }
+        Ok(())
+    })?;
+    if too_few || n_rows != batch.len() {
+        return Err(IoError::InvalidLayout(format!(
+            "{} batches for the files' {n_rows} rows",
+            batch.len()
+        )));
+    }
+    Ok(acc)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -249,6 +308,43 @@ mod tests {
         let want = polariseq_core::pseudobulk::unit_sums_blocks(&m, &unit, 3);
         assert_eq!(got, want);
         assert!(unit_sums(&paths, &maps, g, &unit[..150], 3, 16).is_err());
+    }
+
+    /// Batch moments streamed from the files, capped or not, equal those of
+    /// the merged matrix.
+    #[test]
+    fn batch_moments_from_the_files_equal_those_of_the_merged_matrix() {
+        use polariseq_core::hvg_v3::batch_moments_blocks;
+        let path = fixture();
+        let g = crate::lazy::read_rows_any(&path, 0, 100).unwrap().ncols;
+        let identity: Vec<u32> = (0..g as u32).collect();
+        let paths = vec![path.clone(), path];
+        let maps = [identity.clone(), identity];
+        let batch: Vec<u32> = (0..200)
+            .map(|i| if i % 7 == 0 { u32::MAX } else { (i % 2) as u32 })
+            .collect();
+        let m = read_many(&paths, &maps, g, 16, 0).unwrap();
+        let cap: Vec<f64> = (0..2 * g).map(|i| 1.0 + (i % 5) as f64).collect();
+        for cap in [None, Some(cap.as_slice())] {
+            let got = batch_moments(&paths, &maps, g, &batch, 2, cap, false, 16).unwrap();
+            let want = batch_moments_blocks(&m, &batch, 2, cap, false);
+            assert_eq!(got.cells, want.cells);
+            for (a, b) in got
+                .sum
+                .iter()
+                .zip(&want.sum)
+                .chain(got.sumsq.iter().zip(&want.sumsq))
+            {
+                assert!((a - b).abs() <= 1e-9 * b.abs().max(1.0));
+            }
+        }
+        // Welford moments follow row order, so they match exactly.
+        let got = batch_moments(&paths, &maps, g, &batch, 2, None, true, 16).unwrap();
+        let want = batch_moments_blocks(&m, &batch, 2, None, true);
+        assert_eq!(got.welford, want.welford);
+        assert!(got.welford.is_some());
+        assert!(batch_moments(&paths, &maps, g, &batch, 2, Some(&cap), true, 16).is_err());
+        assert!(batch_moments(&paths, &maps, g, &batch[..150], 2, None, false, 16).is_err());
     }
 
     #[test]
