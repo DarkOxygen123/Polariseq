@@ -34,8 +34,13 @@ ps.pp.highly_variable_genes(adata, n_top_genes=500, subset=True)
 ps.pp.pca(adata, 20, seed=0)
 ps.pp.neighbors(adata, n_neighbors=15)
 ps.tl.leiden(adata)
-unit = 1 if sys.platform == "darwin" else 1024  # ru_maxrss is in KiB on Linux
-print(plan.peak_bytes, resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * unit)
+if sys.platform == "linux":
+    # not ru_maxrss: there it starts at the peak of the process that started this one (the test run)
+    with open("/proc/self/status") as f:
+        peak = next(int(line.split()[1]) * 1024 for line in f if line.startswith("VmHWM"))
+else:
+    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+print(plan.peak_bytes, peak)
 """
 
 _SOURCES = {"psutil", "meminfo", "sysconf", "vm_stat", "estimated"}
