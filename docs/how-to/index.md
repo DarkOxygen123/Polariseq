@@ -22,6 +22,7 @@ in [Getting started](../QUICKSTART.md).
 - [Name the cell types](cell-types.md)
 - [Compare conditions with donors as replicates](compare-conditions.md)
 - [Analyze bulk RNA-seq from count tables](bulk-rna-seq.md)
+- [Find the pathways that change](enrichment.md)
 - [Try other settings and compare the results](compare-settings.md)
 
 **Results**

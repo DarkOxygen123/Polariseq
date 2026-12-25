@@ -1,0 +1,19 @@
+The files in this folder hold the MSigDB Hallmark gene sets.
+
+  hallmark_human.gmt.gz   release 2025.1.Hs, 50 sets
+  hallmark_mouse.gmt.gz   release 2025.1.Mm, 50 sets
+  https://www.gsea-msigdb.org
+
+Copyright (c) 2004-2025 Broad Institute, Inc., Massachusetts Institute of
+Technology, and Regents of the University of California.
+
+Licensed under the Creative Commons Attribution 4.0 International License,
+https://creativecommons.org/licenses/by/4.0/, which includes a disclaimer of
+warranties. MSigDB's terms are at
+https://www.gsea-msigdb.org/gsea/msigdb_license_terms.jsp
+
+Changes: the set descriptions (a web address each) are left out and the files
+are compressed. Set names and genes are unchanged.
+
+Liberzon A. et al. The Molecular Signatures Database hallmark gene set
+collection. Cell Syst. 1, 417-425 (2015).

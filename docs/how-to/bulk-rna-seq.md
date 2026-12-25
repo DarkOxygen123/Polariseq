@@ -225,8 +225,8 @@ ps.pl.volcano(groups, "treatment in KO")  # name the comparison when the table h
 - Donors are handled as a column of the design. There are no random effects (limma's
   `duplicateCorrelation`), so a design in which each donor belongs to one group only cannot account
   for repeated samples of a donor.
-- Gene set tests and DESeq2's or edgeR's count models are not included. The table is saved as csv, so
-  it can go to other tools.
+- DESeq2's and edgeR's count models are not included. The table is saved as csv, so it can go to other
+  tools. To ask which pathways change, see [gene-set enrichment](enrichment.md).
 
 See also: [`ps.bulk`](../api/bulk/index.md), [`ps.pl.volcano`](../api/pl/volcano.md),
 [Bulk RNA-seq testing](../METHODS.md#bulk-rna-seq-testing).

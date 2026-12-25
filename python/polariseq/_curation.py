@@ -265,4 +265,9 @@ def markers(adata: Any, n: int = 10, *, groups: list | None = None, wide: bool =
             rows.append({"group": k, "rank": i + 1, "gene": r["names"][i], "score": float(r["scores"][i]),
                          "logfoldchange": float(r["logfoldchanges"][i]),
                          "pval_adj": float(r["pvals_adj"][i]), "pct": float(r["pts"][i])})
-    return pd.DataFrame(rows, columns=["group", "rank", "gene", "score", "logfoldchange", "pval_adj", "pct"])
+    table = pd.DataFrame(rows, columns=["group", "rank", "gene", "score", "logfoldchange", "pval_adj", "pct"])
+    # how many genes each group's ranking had, so that tl.gsea and tl.ora can tell a table cut short
+    tested = (adata.uns.get("rank_genes_groups_params") or {}).get("n_tested")
+    if tested:
+        table.attrs["n_tested"] = int(tested)
+    return table

@@ -38,6 +38,7 @@ mod bulk;
 mod compare;
 mod disk;
 mod doublets;
+mod enrichment;
 mod frame;
 mod hvg;
 mod sparse;
@@ -1599,6 +1600,8 @@ fn _polariseq(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(read_h5ad_metadata, m)?)?;
     m.add_function(wrap_pyfunction!(frame::read_h5ad_frame, m)?)?;
     m.add_function(wrap_pyfunction!(doublets::scrublet, m)?)?;
+    m.add_function(wrap_pyfunction!(enrichment::gsea_prerank, m)?)?;
+    m.add_function(wrap_pyfunction!(enrichment::ora_test, m)?)?;
     m.add_function(wrap_pyfunction!(bulk::bulk_filter, m)?)?;
     m.add_function(wrap_pyfunction!(bulk::bulk_tmm, m)?)?;
     m.add_function(wrap_pyfunction!(bulk::bulk_log_cpm, m)?)?;

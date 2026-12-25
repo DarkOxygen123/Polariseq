@@ -107,6 +107,7 @@ pub mod de;
 pub mod design;
 pub mod disk_matrix;
 pub mod doublets;
+pub mod enrichment;
 pub mod file_matrix;
 pub mod harmony;
 pub mod hierarchy;

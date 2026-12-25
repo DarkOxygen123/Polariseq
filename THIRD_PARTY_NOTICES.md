@@ -34,6 +34,7 @@ their packages carry.
 | CWTS networkanalysis | MIT | `leiden.rs` |
 | harmony-pytorch | BSD-3-Clause | `harmony.rs` |
 | Cell Marker Accordion | MIT | `annotate.rs`, `python/polariseq/_annotate.py` |
+| fgsea | MIT | `enrichment.rs` |
 
 The Rust modules are in `crates/polariseq-core/src/`.
 
@@ -171,6 +172,17 @@ negative sums each divided by the square root of their weights, and a cluster
 left unassigned when its 75th percentile score is not above zero
 (`python/polariseq/_annotate.py`, scores in `annotate.rs`).
 
+### fgsea
+
+<https://github.com/alserglab/fgsea>. MIT, Copyright (c) 2016-2019 Alexey
+Sergushichev.
+
+`enrichment.rs` follows fgsea 1.38.0 in three places: the arithmetic of the
+enrichment score (`calcGseaStat`), the rule that chooses between the simple and
+the multilevel estimate of a p-value, and the expected errors of the two
+estimates. The score is that of Subramanian et al. (2005, PNAS 102, 15545) and
+the multilevel splitting that of Korotkevich et al. (bioRxiv 060012).
+
 ## Methods implemented from publications
 
 These steps give the same answers as established tools whose code is under the
@@ -222,6 +234,22 @@ out.
   synonyms and parents, from `cl-basic.obo`, <https://obophenotype.github.io/cell-ontology/>.
   CC BY 4.0. Diehl A. D. et al., The Cell Ontology 2016, J. Biomed. Semantics
   7, 44 (2016).
+
+The gene sets in `python/polariseq/data/gene_sets/` are the MSigDB Hallmark
+collections, 50 sets each for human and mouse, made by
+`scripts/build_gene_sets.py`:
+
+- **MSigDB Hallmark gene sets** (`hallmark_human.gmt.gz`,
+  `hallmark_mouse.gmt.gz`), releases 2025.1.Hs and 2025.1.Mm,
+  <https://www.gsea-msigdb.org>. Copyright (c) 2004-2025 Broad Institute, Inc.,
+  Massachusetts Institute of Technology, and Regents of the University of
+  California. CC BY 4.0, <https://creativecommons.org/licenses/by/4.0/>; MSigDB's
+  terms are at <https://www.gsea-msigdb.org/gsea/msigdb_license_terms.jsp>.
+  Liberzon A. et al., The Molecular Signatures Database hallmark gene set
+  collection, Cell Syst. 1, 417 (2015). The mouse sets are the human sets mapped
+  to mouse orthologs by MSigDB with the mappings of the Alliance of Genome
+  Resources. Changes: the set descriptions (a web address each) are left out and
+  the files are compressed; set names and genes are unchanged.
 
 Downloaded on request into the user's cache, never shipped (their terms are
 their own): the Cell Marker Accordion database, CellMarker 2.0, PanglaoDB, the
@@ -618,6 +646,32 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 MIT License
 
 Copyright (c) 2025 Laboratory of RNA and Disease Data Science (RDDS)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+### fgsea licence
+
+```text
+MIT License
+
+Copyright (c) 2016-2019 Alexey Sergushichev
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

@@ -106,6 +106,7 @@ __all__ = [
     "read_h5ad",
     "load",
     "marker_table",
+    "gene_sets",
     "SourceMovedError",
     "project",
     "Project",
@@ -1682,6 +1683,35 @@ def marker_table(source: str | list[str] | tuple[str, ...] | None = ("curated", 
     return _marker_table(source, tissue=tissue, species=species, markers=markers)
 
 
+def gene_sets(source: Any = "hallmark", *, species: str = "human") -> dict[str, list[str]]:
+    """Gene sets for ``tl.gsea`` and ``tl.ora``, as ``{set name: genes}``.
+
+    Use it to look at the sets, to keep a few of them, or to read a GMT file. The 50 MSigDB
+    Hallmark sets for human and mouse ship with Polariseq, so nothing is downloaded.
+
+    Args:
+        source: ``"hallmark"``, or the path of a ``.gmt`` or ``.gmt.gz`` file: one set per line, its
+            name, a description and its genes, separated by tabs.
+        species: ``"human"`` or ``"mouse"``, for ``"hallmark"``. A file is read as it is.
+
+    Returns:
+        A dict from set name to its list of genes.
+
+    Examples:
+        ```python
+        sets = ps.gene_sets("hallmark", species="mouse")
+        sorted(sets)[:3]
+        immune = {name: genes for name, genes in sets.items() if "INTERFERON" in name}
+        ```
+
+    See also:
+        ``ps.tl.gsea``, ``ps.tl.ora``.
+    """
+    from polariseq._enrichment import gene_sets as _gene_sets
+
+    return _gene_sets(source, species=species)
+
+
 def _read_h5ad_matrix(path: str, sparse: bool = True) -> Any:
     """The X of a `.h5ad`, in memory: CSR when sparse, else dense."""
     if sparse:
@@ -3089,7 +3119,8 @@ class _Tools:
                              and g["group_id"] != ref]}
         self._store_rank_genes(adata, result, var_names, n_genes)
         params = {"groupby": groupby, "reference": reference, "method": method,
-                  "corr_method": "benjamini-hochberg"}
+                  "corr_method": "benjamini-hochberg",
+                  "n_tested": max((len(g["gene_indices"]) for g in result["groups"]), default=0)}
         if method == "wilcoxon":
             params["tie_correct"] = tie_correct
         adata.uns["rank_genes_groups_params"] = params
@@ -4185,6 +4216,109 @@ class _Tools:
             "inputs": inputs,
         }
 
+    def gsea(self, data: Any, sets: Any = "hallmark", *, species: str | None = None,
+             by: str | None = None, gene_column: str | None = None, min_size: int = 15,
+             max_size: int = 500, exponent: float = 1.0, permutations: int = 1000,
+             seed: int = 0) -> Any:
+        """Which gene sets move up or down, from the ranking of every tested gene (GSEA).
+
+        The genes are ranked by their test statistic, and each set is asked whether its genes gather at
+        one end of the ranking (Subramanian et al. 2005). It needs no significance threshold, so give it
+        every tested gene. The test treats genes as independent. Genes of one pathway are often
+        co-expressed, so the p-values of such sets are too small. Read them as a ranking of pathways
+        more than as error rates.
+
+        Args:
+            data: A table from ``ps.bulk.compare``, ``tl.compare_conditions``, ``ps.get.markers``,
+                DESeq2, edgeR or limma, or an analysis after ``tl.rank_genes_groups`` run with
+                ``n_genes=adata.n_vars``. Each comparison, cell type and condition, or group in it is
+                tested apart.
+            sets: ``"hallmark"``, the path of a GMT file, or a dict ``{name: genes}``.
+            species: ``"human"`` or ``"mouse"``, for the Hallmark sets (default: told from the symbols).
+            by: The column to rank by (default: ``t``, ``score`` or ``stat``). Higher means up.
+            gene_column: The column of gene names (default: ``symbol``, else ``gene``, else the index of
+                a DESeq2, edgeR or limma table). For an analysis, a column of ``adata.var``.
+            min_size: Skip sets with fewer genes than this among the ranked genes.
+            max_size: Skip sets with more.
+            exponent: The weight of the statistic in the running sum (0: ranks only).
+            permutations: Random gene sets per set size, for the normalized score and the p-value.
+                Smaller p-values than these can resolve are estimated by multilevel splitting.
+            seed: The same seed gives the same result.
+
+        Returns:
+            A ``pandas.DataFrame``: the comparison's columns, then ``set``, ``size``, ``es``
+            (enrichment score), ``nes`` (normalized, positive for up), ``p_value``, ``adj_p_value``
+            (Benjamini-Hochberg within the comparison), ``log2err`` (the error of a multilevel
+            p-value in log2 units) and ``leading_edge`` (the genes behind the score, joined by ``;``).
+            ``.attrs`` records the settings, the sets and their version, the genes ranked and dropped,
+            and the sets skipped by size.
+
+        Examples:
+            ```python
+            res = ps.tl.gsea(table)
+            res[res["adj_p_value"] < 0.05]
+            ps.pl.enrichment(res)
+            ps.pl.gsea_curve(table, "HALLMARK_INTERFERON_ALPHA_RESPONSE")
+            ```
+
+        See also:
+            ``ps.tl.ora`` for a list of genes or a thresholded table. ``ps.pl.enrichment``,
+            ``ps.pl.gsea_curve``.
+        """
+        from polariseq._enrichment import gsea
+
+        return gsea(data, sets, species=species, by=by, gene_column=gene_column, min_size=min_size,
+                    max_size=max_size, exponent=exponent, permutations=permutations, seed=seed)
+
+    def ora(self, data: Any, sets: Any = "hallmark", *, species: str | None = None,
+            direction: str = "both", max_adj_p: float = 0.05, min_abs_log2fc: float = 0.0,
+            background: Any = None, gene_column: str | None = None, min_size: int = 5,
+            max_size: int = 500) -> Any:
+        """Which gene sets hold more of the significant genes than chance would (over-representation).
+
+        The significant genes are compared with each set by the upper tail of the hypergeometric
+        distribution. The background is the genes that were tested, not the genome. The test treats
+        genes as independent. Genes of one pathway are often co-expressed, so the p-values of such sets
+        are too small. Use ``tl.gsea`` when you have a statistic for every gene.
+
+        Args:
+            data: A table from ``ps.bulk.compare``, ``tl.compare_conditions``, ``ps.get.markers``,
+                DESeq2, edgeR or limma, an analysis after ``tl.rank_genes_groups``, or a list of
+                genes (which needs ``background``). Each comparison in a table is tested apart.
+            sets: ``"hallmark"``, the path of a GMT file, or a dict ``{name: genes}``.
+            species: ``"human"`` or ``"mouse"``, for the Hallmark sets (default: told from the symbols).
+            direction: ``"both"`` (all significant genes together), ``"up"``, ``"down"``, or
+                ``"separate"`` (up and down, each tested).
+            max_adj_p: Genes with an adjusted p-value at most this are significant.
+            min_abs_log2fc: And with an absolute log2 fold change of at least this.
+            background: The genes that were tested (default: the genes of the table with an adjusted
+                p-value). Needed for a list of genes and for a table already filtered.
+            gene_column: The column of gene names, as in ``tl.gsea``.
+            min_size: Skip sets with fewer genes than this in the background.
+            max_size: Skip sets with more.
+
+        Returns:
+            A ``pandas.DataFrame``: the comparison's columns, ``direction`` (with ``"separate"``),
+            ``set``, ``overlap``, ``size`` (set genes in the background), ``selected``,
+            ``background``, ``fold_enrichment``, ``p_value``, ``adj_p_value`` (Benjamini-Hochberg
+            within the comparison) and ``genes`` (the overlap, joined by ``;``).
+
+        Examples:
+            ```python
+            ps.tl.ora(table, direction="separate")
+            ps.tl.ora(adata, direction="up")
+            ps.tl.ora(["STAT1", "IRF7", "ISG15", "MX1"], background=tested_genes)
+            ```
+
+        See also:
+            ``ps.tl.gsea``, ``ps.pl.enrichment``.
+        """
+        from polariseq._enrichment import ora
+
+        return ora(data, sets, species=species, direction=direction, max_adj_p=max_adj_p,
+                   min_abs_log2fc=min_abs_log2fc, background=background, gene_column=gene_column,
+                   min_size=min_size, max_size=max_size)
+
 
 class _Get:
     """The ``ps.get`` namespace: data taken out of an analysis."""
@@ -4314,6 +4448,8 @@ class _Plotting:
     sample_pca = staticmethod(_plotting_module.sample_pca)
     mean_variance = staticmethod(_plotting_module.mean_variance)
     fold_changes = staticmethod(_plotting_module.fold_changes)
+    enrichment = staticmethod(_plotting_module.enrichment)
+    gsea_curve = staticmethod(_plotting_module.gsea_curve)
     # theme control
     set_theme = staticmethod(_plotting_module.set_theme)
     get_theme = staticmethod(_plotting_module.get_theme)

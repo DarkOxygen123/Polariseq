@@ -57,6 +57,7 @@ nav:
       - Correct for batches: how-to/batches.md
       - Compare conditions: how-to/compare-conditions.md
       - Bulk RNA-seq from count tables: how-to/bulk-rna-seq.md
+      - Gene-set enrichment: how-to/enrichment.md
       - Find marker genes: how-to/markers.md
       - Name the cell types: how-to/cell-types.md
       - Try other settings: how-to/compare-settings.md
