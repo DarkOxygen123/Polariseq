@@ -10,7 +10,7 @@ An analysis is one object, `adata`, shaped like Scanpy's AnnData so the same nam
 things. The object is Polariseq's own class, `ps.AnnData`, and `adata.to_anndata()` converts it when
 another tool asks for an `anndata.AnnData`.
 
-At its center is `X`, the matrix of cells by genes, sparse because most genes are not detected in
+At its center is `X`, the matrix of cells by genes. It is sparse, because most genes are not detected in
 most cells. Everything else is aligned to it:
 
 - `obs`: one row per cell, such as its quality metrics, cluster and cell type;
@@ -25,7 +25,7 @@ Each step reads the parts it needs and adds its results, in place: `ps.pp.pca` a
 ## Where the matrix lives
 
 In memory, `X` is a sparse matrix held in RAM. Out of core, it is a view of the counts copied to the
-project folder ([Out-of-core analysis](out-of-core.md)). `adata.mode` says which; the object looks the
+project folder ([Out-of-core analysis](out-of-core.md)). `adata.mode` says which. The object looks the
 same either way.
 
 ## Results on disk

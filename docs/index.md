@@ -8,10 +8,11 @@ hide:
 ![Polariseq. Atlas-scale single-cell analysis on the computer you have.](assets/banner-light.svg#only-light)
 ![Polariseq. Atlas-scale single-cell analysis on the computer you have.](assets/banner-dark.svg#only-dark)
 
-Polariseq analyzes single-cell RNA-seq data from raw counts to clusters, UMAP, marker genes and comparisons
-between conditions. It is a Python package with a Rust core that plans each step's memory and disk before it
-reads, then runs in memory or out of core with the same code. A few million cells fit on an everyday
-computer and tens of millions on one server node.
+Polariseq analyzes RNA-seq data, from raw counts to clusters, marker genes, differences between conditions
+and pathways. It is a Python package with a Rust core, for biologists and analysts whose datasets have
+outgrown their computer. Before it reads a file, it works out how much memory and disk each step needs. If
+the counts do not fit in memory, it keeps them on disk and runs the same code. A few million cells fit on an
+everyday computer, and tens of millions on one server node. It also tests bulk RNA-seq count tables.
 
 ```bash
 pip install "polariseq[plot] @ git+https://github.com/DarkOxygen123/Polariseq.git"
@@ -19,6 +20,14 @@ pip install "polariseq[plot] @ git+https://github.com/DarkOxygen123/Polariseq.gi
 
 Python 3.10 to 3.14 on macOS, Linux or Windows. `[plot]` adds the figures, and
 [Installation](install.md) lists the other extras.
+
+## What it does
+
+<figure markdown="span">
+  ![Cell counts go through quality control, normalization and PCA to a neighbor graph. The graph gives the UMAP and trajectories, and the clusters. Clusters and bulk count tables both lead to comparisons between conditions, and from there to pathways](assets/diagrams/pipeline-light.svg#only-light)
+  ![Cell counts go through quality control, normalization and PCA to a neighbor graph. The graph gives the UMAP and trajectories, and the clusters. Clusters and bulk count tables both lead to comparisons between conditions, and from there to pathways](assets/diagrams/pipeline-dark.svg#only-dark)
+  <figcaption>Single-cell and bulk data end in the same comparison of conditions.</figcaption>
+</figure>
 
 ## Where to start
 
@@ -35,8 +44,8 @@ Python 3.10 to 3.14 on macOS, Linux or Windows. `[plot]` adds the figures, and
 
     ---
 
-    One task each: data larger than memory, doublets, batches, comparing conditions, cell types,
-    figures, saving and export.
+    One task each, from doublets and batches to bulk RNA-seq and pathways.
+    [Choose the methods](how-to/choosing-methods.md) says which method to take.
 
 -   **[API reference](api/index.md)**
 
@@ -49,8 +58,7 @@ Python 3.10 to 3.14 on macOS, Linux or Windows. `[plot]` adds the figures, and
 
     ---
 
-    How Polariseq works: the analysis object, memory and planning, out-of-core analysis, and
-    reproducible results. [Methods](METHODS.md) gives the algorithms and their sources.
+    How the planning, the out-of-core analysis and the bulk tests work. [Methods](METHODS.md) gives the algorithms and their sources.
 
 -   **[Rust](rust/index.md)**
 
@@ -77,9 +85,10 @@ Python 3.10 to 3.14 on macOS, Linux or Windows. `[plot]` adds the figures, and
 | mouse brain (10x Genomics) | 1.3 million | laptop, 8 GB, 4 threads | 3.6 min | 3.2 GB |
 | human fetal atlas (Cao et al. 2020) | 4.06 million | laptop, 8 GB, 4 threads | 5.9 min | 4.2 GB |
 
-<small>Quality control through clustering, out of core, default settings, 6 GB budget, median of 3 runs.
-Peak resident memory; the macOS physical footprint peaked at 3.9 GB and 5.7 GB. Scripts and results are on
-the [`reproduce`](https://github.com/DarkOxygen123/Polariseq/tree/reproduce) branch.</small>
+<small>Quality control through clustering, out of core, with default settings and a 6 GB budget. Each figure is
+the median of 3 runs. Memory is peak resident memory. The macOS physical footprint peaked at 3.9 GB and
+5.7 GB. Scripts and results are on the [`reproduce`](https://github.com/DarkOxygen123/Polariseq/tree/reproduce)
+branch.</small>
 
 ## Citation
 

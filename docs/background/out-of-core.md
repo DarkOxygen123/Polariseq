@@ -25,10 +25,10 @@ dataset's size is its number of stored values, not cells times genes.
 </figure>
 
 When an analysis starts out of core, the counts are copied once into the project folder. Raw counts are
-small whole numbers, so most of their bytes are zero; the copy groups the cells in chunks and stores
-each chunk's low and high bytes apart, which compresses well: about 1.2 bytes per stored value on the
-human fetal atlas, against 8 uncompressed. Reading gives back exactly the counts that were written, and
-every chunk is checked as it is read, so a damaged file is an error and never a wrong count. The copy is
+small whole numbers, so most of their bytes are zero. The copy groups the cells in chunks and stores
+each chunk's low and high bytes apart, which compresses well. On the human fetal atlas a stored value takes
+about 1.2 bytes, against 8 uncompressed. Reading gives back exactly the counts that were written. Every
+chunk is checked as it is read, so a damaged file is an error and never a wrong count. The copy is
 reused by later analyses of the same file.
 
 ## Filters and normalization as views
@@ -40,7 +40,7 @@ reused by later analyses of the same file.
 </figure>
 
 A filter records which cells or genes it keeps, and `normalize_total` and
-`log1p` record a scale for each cell; every later step reads the counts through these records, and the copy
+`log1p` record a scale for each cell. Every later step reads the counts through these records, and the copy
 itself is never rewritten. Several analyses of the same cells (`adata.from_counts`) therefore share
 one copy on disk.
 

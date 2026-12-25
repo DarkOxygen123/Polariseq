@@ -20,27 +20,11 @@
   <a href="https://github.com/DarkOxygen123/Polariseq/tree/reproduce"><b>Reproduce</b></a>
 </p>
 
-Polariseq analyzes single-cell RNA-seq data from raw counts to clusters, UMAP, marker genes and comparisons
-between conditions. It is a Python package with a Rust core that plans each step's memory and disk before it
-reads, then runs in memory or out of core with the same code. A few million cells fit on an everyday
-computer and tens of millions on one server node.
-
-## Highlights
-
-<table>
-<tr>
-<td width="33%" valign="top"><b>Plans before it reads</b><br><code>ps.plan</code> predicts the memory and disk of every step from the file's description; <code>ps.set_budget</code> holds the run to them.</td>
-<td width="33%" valign="top"><b>One workflow, any size</b><br>The same code runs in memory or out of core, where the counts sit in a lossless store of about one byte per value.</td>
-<td width="33%" valign="top"><b>Repeatable results</b><br>The neighbor graph and Leiden clusters are the same at any thread count for a given seed; UMAP layouts can be bit-reproducible.</td>
-</tr>
-<tr>
-<td valign="top"><b>Several samples</b><br>Doublet detection, Harmony integration and comparisons between conditions with donors as replicates.</td>
-<td valign="top"><b>Cell types</b><br><code>ps.tl.auto_annotate</code> names clusters from marker databases, with a score and Cell Ontology terms.</td>
-<td valign="top"><b>Part of the ecosystem</b><br>Results export to <code>.h5ad</code> and AnnData for Scanpy, scVI and the tools built on them.</td>
-</tr>
-</table>
-
-How each step works: [Methods](https://darkoxygen123.github.io/Polariseq/METHODS/).
+Polariseq analyzes RNA-seq data, from raw counts to clusters, marker genes, differences between conditions
+and pathways. It is a Python package with a Rust core, for biologists and analysts whose datasets have
+outgrown their computer. Before it reads a file, it works out how much memory and disk each step needs. If
+the counts do not fit in memory, it keeps them on disk and runs the same code. A few million cells fit on an
+everyday computer, and tens of millions on one server node. It also tests bulk RNA-seq count tables.
 
 ## An atlas on a laptop
 
@@ -56,9 +40,10 @@ How each step works: [Methods](https://darkoxygen123.github.io/Polariseq/METHODS
 | mouse brain (10x Genomics) | 1.3 million | laptop, 8 GB, 4 threads | 3.6 min | 3.2 GB |
 | human fetal atlas (Cao et al. 2020) | 4.06 million | laptop, 8 GB, 4 threads | 5.9 min | 4.2 GB |
 
-<sub>Quality control through clustering, out of core, default settings, 6 GB budget, median of 3 runs.
-Peak resident memory; the macOS physical footprint peaked at 3.9 GB and 5.7 GB. Scripts and results are on
-the <a href="https://github.com/DarkOxygen123/Polariseq/tree/reproduce"><code>reproduce</code></a> branch.</sub>
+<sub>Quality control through clustering, out of core, with default settings and a 6 GB budget. Each figure is
+the median of 3 runs. Memory is peak resident memory. The macOS physical footprint peaked at 3.9 GB and
+5.7 GB. Scripts and results are on the <a href="https://github.com/DarkOxygen123/Polariseq/tree/reproduce"><code>reproduce</code></a>
+branch.</sub>
 
 ## Install
 
@@ -66,34 +51,39 @@ the <a href="https://github.com/DarkOxygen123/Polariseq/tree/reproduce"><code>re
 pip install "polariseq[plot] @ git+https://github.com/DarkOxygen123/Polariseq.git"
 ```
 
-Python 3.10 to 3.14 on macOS, Linux or Windows. pip compiles the Rust core and fetches what the build needs;
-a C compiler is the one tool to have (macOS: `xcode-select --install`; Windows: Build Tools for Visual
-Studio; Linux: usually present). `[plot]` adds the figures; the core alone needs only NumPy and pandas.
-Other extras, each operating system, clusters and offline machines: [Installation](https://darkoxygen123.github.io/Polariseq/install/).
+Polariseq runs on Python 3.10 to 3.14, on macOS, Linux and Windows. pip compiles the Rust core and fetches
+what the build needs, except a C compiler. On macOS, `xcode-select --install` gives you one. On Windows,
+install the Build Tools for Visual Studio. Linux usually has one. `[plot]` adds the figures.
+[Installation](https://darkoxygen123.github.io/Polariseq/install/) covers clusters and offline machines.
 
 ## Quick start
 
-[A first analysis](https://darkoxygen123.github.io/Polariseq/QUICKSTART/) goes from a file to clusters and
-marker genes, step by step.
+```python
+import polariseq as ps
+
+adata = ps.process_diskbacked("cells.h5ad", min_genes=200, min_cells=3)  # raw counts to clusters
+ps.tl.umap(adata)
+ps.tl.rank_genes_groups(adata, groupby="leiden")
+print(ps.get.markers(adata, n=5))
+ps.pl.umap(adata, color="leiden", save="umap.png")
+```
+
+[A first analysis](https://darkoxygen123.github.io/Polariseq/QUICKSTART/) does the same one step at a time.
 
 ## Documentation
 
-The documentation is at **https://darkoxygen123.github.io/Polariseq/**.
-
 | | |
 |---|---|
-| [Installation](https://darkoxygen123.github.io/Polariseq/install/) | each operating system, the extras, cluster nodes, offline machines, building from source |
-| [A first analysis](https://darkoxygen123.github.io/Polariseq/QUICKSTART/) | from a file to clusters and marker genes, step by step |
-| [How-to guides](https://darkoxygen123.github.io/Polariseq/how-to/) | one task each: data larger than memory, doublets, batches, conditions, cell types, figures, export |
-| [Example scripts](https://darkoxygen123.github.io/Polariseq/how-to/examples/) | seven runnable scripts, from a first analysis to a run of millions of cells |
+| [How-to guides](https://darkoxygen123.github.io/Polariseq/how-to/) | one task each, from doublets and batches to bulk RNA-seq and pathways |
+| [Choose the methods](https://darkoxygen123.github.io/Polariseq/how-to/choosing-methods/) | which normalization, test or trajectory method to take |
 | [API reference](https://darkoxygen123.github.io/Polariseq/api/) | every function with its arguments, defaults and an example |
-| [Background](https://darkoxygen123.github.io/Polariseq/background/) | the analysis object, memory and planning, out-of-core analysis, reproducibility |
-| [Methods](https://darkoxygen123.github.io/Polariseq/METHODS/) | the algorithms, the work they build on, and their references |
-| [Rust crates](https://darkoxygen123.github.io/Polariseq/rust/) | the Rust core used directly, with its API reference |
+| [Background](https://darkoxygen123.github.io/Polariseq/background/) | how the planning, the out-of-core analysis and the bulk tests work |
+| [Methods](https://darkoxygen123.github.io/Polariseq/METHODS/) | the algorithms, the papers they follow, and the checks against other tools |
+| [Rust crates](https://darkoxygen123.github.io/Polariseq/rust/) | the Rust core used directly |
 | [Reproduce](https://github.com/DarkOxygen123/Polariseq/tree/reproduce) | the benchmark scripts and their results |
 
-Questions and bugs: [open an issue](https://github.com/DarkOxygen123/Polariseq/issues) with what you ran,
-what happened and the output of `python -c "import polariseq as ps; print(ps.get_build_info())"`.
+For a question or a bug, [open an issue](https://github.com/DarkOxygen123/Polariseq/issues). Say what you ran
+and what happened, and add the output of `python -c "import polariseq as ps; print(ps.get_build_info())"`.
 
 ## Citation
 

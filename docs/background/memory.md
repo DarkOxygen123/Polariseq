@@ -8,7 +8,7 @@ analysis will fit.
 
 The budget is the memory and the number of threads Polariseq may use. Left alone, it claims three
 quarters of the memory available when the analysis starts, leaving the rest for the interpreter, the
-operating system and whatever else is running: running out of memory makes a computer swap, which is
+operating system and whatever else is running. A computer that runs out of memory swaps to disk, which is
 far slower than an analysis that fits. `ps.set_budget` sets it exactly.
 
 ## The plan
