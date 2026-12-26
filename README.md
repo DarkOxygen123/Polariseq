@@ -91,7 +91,7 @@ If you use Polariseq, or results produced with it, cite it with the version you 
 [CITATION.cff](CITATION.cff), and GitHub's "Cite this repository" button gives it in APA and BibTeX:
 
 > Uthamkumar M, Dutta A, Basak T. Polariseq: atlas-scale single-cell analysis on the computer you have.
-> Version 0.2.2 (2026). https://github.com/DarkOxygen123/Polariseq
+> Version 0.2.3 (2026). https://github.com/DarkOxygen123/Polariseq
 
 ## License
 

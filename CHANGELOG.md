@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.3 (2026-12-26)
 
 - **Out-of-core results know their genes.** The object `ps.process_diskbacked` returns now has the number of
   genes and the gene names of the file. It said `n_vars == 1` and held a column of zeros. The matrix is still
@@ -107,6 +107,9 @@
 - **Comparisons take an `anndata.AnnData`.** `ps.tl.compare_conditions` and `ps.get.pseudobulk` stopped
   with an error on an object made by anndata or Scanpy. They now read its matrix, sparse or dense, and
   give the same numbers as for the same data in `ps.AnnData`.
+
+- **Exports keep a categorical clustering.** `to_anndata` and `write_h5ad` stopped with a `TypeError` when
+  the clustering column was already categorical. It now stays as it is.
 
 - **Exported files open without warnings.** Files from `write_h5ad` made anndata print
   `OldFormatWarning` for every categorical column. The codes now carry the encoding anndata expects.
