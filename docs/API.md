@@ -2,7 +2,7 @@
 
 Every public function, with its arguments, their types and defaults, and what
 it returns. Written from the code (`python -m polariseq._api_reference`), so it
-matches the installed version: 0.2.2.
+matches the installed version: 0.2.3.
 
 ```python
 import polariseq as ps

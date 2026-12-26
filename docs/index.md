@@ -95,7 +95,7 @@ branch.</small>
 If you use Polariseq, or results produced with it, cite it with the version you used:
 
 > Uthamkumar M, Dutta A, Basak T. Polariseq: atlas-scale single-cell analysis on the computer you have.
-> Version 0.2.2 (2026). https://github.com/DarkOxygen123/Polariseq
+> Version 0.2.3 (2026). https://github.com/DarkOxygen123/Polariseq
 
 ## License
 
