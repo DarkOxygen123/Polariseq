@@ -280,82 +280,19 @@ pub fn scan_any(path: &str) -> Result<DatasetMeta> {
 
 /// Scan a 10x .h5 file for metadata (no matrix data read).
 fn scan_10x(path: &str) -> Result<DatasetMeta> {
-    let file = File::open(path).map_err(IoError::Hdf5)?;
-    let matrix = file
-        .group("matrix")
-        .map_err(|e| IoError::InvalidLayout(format!("no /matrix: {e}")))?;
-
-    // Read shape: [n_genes, n_cells].
-    let shape: Vec<u64> = matrix
-        .dataset("shape")
-        .map_err(|e| IoError::InvalidLayout(format!("no shape: {e}")))?
-        .read_raw::<u32>()
-        .map(|v| v.into_iter().map(u64::from).collect())
-        .or_else(|_| matrix.dataset("shape")?.read_raw::<u64>())?;
-    let (n_genes, n_cells) = (shape[0] as usize, shape[1] as usize);
-
-    let nnz = matrix
-        .dataset("data")
-        .map_or(0, |d| d.shape().iter().product::<usize>());
-
-    // Read barcodes from /matrix/barcodes.
-    let cell_names: Vec<String> = read_10x_string_array(&matrix, "barcodes").unwrap_or_default();
-    let gene_names = matrix
-        .group("features")
-        .ok()
-        .and_then(|f| read_10x_string_array(&f, "name").ok())
-        .unwrap_or_default();
-
-    let file_size = std::fs::metadata(path).map_or(0, |m| m.len());
-    let estimated = nnz * 8 + (n_cells + 1) * 4;
-
+    let info = crate::tenx::scan_10x_h5(path)?;
     Ok(DatasetMeta {
         path: path.to_string(),
-        n_cells,
-        n_genes,
-        nnz,
+        n_cells: info.n_cells,
+        n_genes: info.n_genes,
+        nnz: info.nnz,
         is_sparse: true,
-        cell_names,
-        gene_names,
+        cell_names: info.barcodes,
+        gene_names: info.gene_names,
         dtype_bytes: 4,
-        estimated_ram_bytes: estimated,
-        file_size_bytes: file_size,
+        estimated_ram_bytes: info.nnz * 8 + (info.n_cells + 1) * 4,
+        file_size_bytes: std::fs::metadata(path).map_or(0, |m| m.len()),
     })
-}
-
-/// Read strings from a 10x HDF5 dataset (handles fixed and variable length).
-fn read_10x_string_array(group: &hdf5_metno::Group, name: &str) -> Result<Vec<String>> {
-    let ds = group
-        .dataset(name)
-        .map_err(|e| IoError::InvalidLayout(format!("no {name}: {e}")))?;
-    if let Ok(v) = ds.read_raw::<hdf5_metno::types::VarLenUnicode>() {
-        return Ok(v.into_iter().map(|s| s.to_string()).collect());
-    }
-    if let Ok(v) = ds.read_raw::<hdf5_metno::types::VarLenAscii>() {
-        return Ok(v.into_iter().map(|s| s.to_string()).collect());
-    }
-    // Fixed-length fallback via byte reading.
-    let dtype = ds.dtype().map_err(IoError::Hdf5)?;
-    let size = dtype.size();
-    if size > 0 && size <= 256 {
-        // Try common sizes via macro.
-        macro_rules! try_fix {
-            ($n:expr) => {
-                if size == $n {
-                    if let Ok(v) = ds.read_raw::<hdf5_metno::types::FixedAscii<$n>>() {
-                        return Ok(v.into_iter().map(|s| s.to_string()).collect());
-                    }
-                }
-            };
-        }
-        try_fix!(16);
-        try_fix!(18);
-        try_fix!(32);
-        try_fix!(64);
-    }
-    Err(IoError::InvalidLayout(format!(
-        "cannot read {name} from 10x file"
-    )))
 }
 
 /// Scan a .mtx directory for metadata.

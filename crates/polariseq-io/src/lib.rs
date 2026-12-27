@@ -82,6 +82,7 @@ pub mod spill;
 pub mod stream;
 pub mod stream_correct;
 pub mod tenx;
+mod text;
 
 pub use h5ad::{read_h5ad, AnnDataFile};
 pub use polariseq_core::{matrix::MatrixError, CsrMatrix, DenseMatrix, Matrix};

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.4 (unreleased)
+
+- **Names in 10x files.** `ps.read_10x_h5` lost the gene names and barcodes of files written by Cell Ranger:
+  genes came back as `gene_0`, `gene_1`, … and cells as `cell_0`, `cell_1`, … without a warning, and
+  `lazy=False` stopped with an error. Names of any length are now read. A file whose names cannot be read
+  raises an error. Both 10x readers also keep the gene ids, in `adata.var['gene_ids']`.
+  An analysis made from a 10x `.h5` file with an earlier version has the right counts under placeholder
+  names; read the file again to get the names.
+
 ## 0.2.3 (2026-12-26)
 
 - **Out-of-core results know their genes.** The object `ps.process_diskbacked` returns now has the number of

@@ -26,11 +26,12 @@
 //! features.tsv   gene information (id, name, type per line, genes.tsv in older versions)
 //! ```
 
-use hdf5_metno::File;
+use hdf5_metno::{File, Group};
 use polariseq_core::{CsrMatrix, Matrix};
 use std::io::{BufRead, Read};
 use std::path::Path;
 
+use crate::text::read_strings;
 use crate::{IoError, Result};
 
 /// Read a 10x Genomics `.h5` file (Cell Ranger format).
@@ -42,26 +43,15 @@ use crate::{IoError, Result};
 /// Returns [`IoError`] on any read failure.
 pub fn read_10x_h5(path: &str) -> Result<TenxData> {
     let file = File::open(path).map_err(IoError::Hdf5)?;
-    let matrix_group = file
-        .group("matrix")
-        .map_err(|e| IoError::InvalidLayout(format!("no /matrix group: {e}")))?;
-
-    // Read shape: [n_genes, n_cells]
-    let shape_ds = matrix_group
-        .dataset("shape")
-        .map_err(|e| IoError::InvalidLayout(format!("no shape: {e}")))?;
-    let shape: Vec<u64> = shape_ds
-        .read_raw::<u32>()
-        .map(|v| v.into_iter().map(u64::from).collect())
-        .or_else(|_| shape_ds.read_raw::<u64>())?;
-    if shape.len() != 2 {
-        return Err(IoError::InvalidLayout(format!(
-            "shape must be length 2, got {}",
-            shape.len()
-        )));
-    }
-    let n_genes = shape[0] as usize;
-    let n_cells = shape[1] as usize;
+    let matrix_group = matrix_group(&file)?;
+    let TenxInfo {
+        n_cells,
+        n_genes,
+        barcodes,
+        gene_names,
+        gene_ids,
+        ..
+    } = info(&matrix_group)?;
 
     // Read the CSC triple (10x stores genes as rows, cells as columns).
     let data: Vec<f32> = read_flexible_f32(&matrix_group, "data")?;
@@ -79,18 +69,6 @@ pub fn read_10x_h5(path: &str) -> Result<TenxData> {
     // Transpose CSC (genes × cells) → CSR (cells × genes).
     let csr = csc_to_csr(&data, &indices, &indptr, n_genes, n_cells)?;
 
-    // Read barcodes.
-    let barcodes = read_string_array(&matrix_group, "barcodes")?;
-
-    // Read gene names from features group.
-    let features_group = matrix_group
-        .group("features")
-        .map_err(|e| IoError::InvalidLayout(format!("no features group: {e}")))?;
-    let gene_names = read_string_array(&features_group, "name")?;
-    let gene_ids = read_string_array(&features_group, "id")
-        .ok()
-        .unwrap_or_default();
-
     Ok(TenxData {
         matrix: Matrix::Csr(csr),
         barcodes,
@@ -98,6 +76,87 @@ pub fn read_10x_h5(path: &str) -> Result<TenxData> {
         gene_ids,
         n_cells,
         n_genes,
+    })
+}
+
+/// What a 10x `.h5` file holds, without its matrix values.
+#[derive(Debug, Clone)]
+pub struct TenxInfo {
+    /// Number of cells.
+    pub n_cells: usize,
+    /// Number of genes.
+    pub n_genes: usize,
+    /// Number of stored values.
+    pub nnz: usize,
+    /// Cell barcodes, one per cell.
+    pub barcodes: Vec<String>,
+    /// Gene names, one per gene.
+    pub gene_names: Vec<String>,
+    /// Gene ids (Ensembl), one per gene; empty when the file has none.
+    pub gene_ids: Vec<String>,
+}
+
+/// Read the size and the names of a 10x `.h5` file, not its matrix.
+///
+/// # Errors
+/// Returns [`IoError`] when the file does not have the 10x layout, or when its
+/// barcodes, gene names or gene ids cannot be read or are not one per cell or gene.
+pub fn scan_10x_h5(path: &str) -> Result<TenxInfo> {
+    let file = File::open(path).map_err(IoError::Hdf5)?;
+    info(&matrix_group(&file)?)
+}
+
+fn matrix_group(file: &File) -> Result<Group> {
+    file.group("matrix")
+        .map_err(|e| IoError::InvalidLayout(format!("no /matrix group: {e}")))
+}
+
+fn info(matrix: &Group) -> Result<TenxInfo> {
+    let dataset = |group: &Group, name: &str| {
+        group
+            .dataset(name)
+            .map_err(|e| IoError::InvalidLayout(format!("no {name}: {e}")))
+    };
+    // [n_genes, n_cells]
+    let shape_ds = dataset(matrix, "shape")?;
+    let shape: Vec<u64> = shape_ds
+        .read_raw::<u32>()
+        .map(|v| v.into_iter().map(u64::from).collect())
+        .or_else(|_| shape_ds.read_raw::<u64>())?;
+    let &[n_genes, n_cells] = shape.as_slice() else {
+        return Err(IoError::InvalidLayout(format!(
+            "shape must be length 2, got {}",
+            shape.len()
+        )));
+    };
+    let (n_genes, n_cells) = (n_genes as usize, n_cells as usize);
+
+    // Names of the wrong number would label the wrong cells or genes.
+    let names = |group: &Group, name: &str, n: usize, what: &str| {
+        let v = read_strings(&dataset(group, name)?)?;
+        if v.len() == n {
+            Ok(v)
+        } else {
+            Err(IoError::InvalidLayout(format!(
+                "{name} holds {} values for {n} {what}",
+                v.len()
+            )))
+        }
+    };
+    let features = matrix
+        .group("features")
+        .map_err(|e| IoError::InvalidLayout(format!("no features group: {e}")))?;
+    Ok(TenxInfo {
+        n_cells,
+        n_genes,
+        nnz: dataset(matrix, "data")?.size(),
+        barcodes: names(matrix, "barcodes", n_cells, "cells")?,
+        gene_names: names(&features, "name", n_genes, "genes")?,
+        gene_ids: if features.link_exists("id") {
+            names(&features, "id", n_genes, "genes")?
+        } else {
+            Vec::new()
+        },
     })
 }
 
@@ -269,60 +328,6 @@ fn read_flexible_u32(group: &hdf5_metno::Group, name: &str) -> Result<Vec<u32>> 
 /// Read a dataset that could be i32/i64, as u32 (for indptr).
 fn read_flexible_u64_as_u32(group: &hdf5_metno::Group, name: &str) -> Result<Vec<u32>> {
     read_flexible_u32(group, name)
-}
-
-/// Read a string array dataset. Handles variable-length and fixed-length
-/// strings by dispatching on the HDF5 type descriptor.
-fn read_string_array(group: &hdf5_metno::Group, name: &str) -> Result<Vec<String>> {
-    let ds = group
-        .dataset(name)
-        .map_err(|e| IoError::InvalidLayout(format!("no {name}: {e}")))?;
-
-    // Try variable-length types first (most common in newer files).
-    if let Ok(v) = ds.read_raw::<hdf5_metno::types::VarLenUnicode>() {
-        return Ok(v.into_iter().map(|s| s.to_string()).collect());
-    }
-    if let Ok(v) = ds.read_raw::<hdf5_metno::types::VarLenAscii>() {
-        return Ok(v.into_iter().map(|s| s.to_string()).collect());
-    }
-
-    // For fixed-length strings, dispatch on the byte size to the right
-    // const-generic FixedAscii<N> type. 10x files typically use 16 or 18.
-    let dtype = ds.dtype().map_err(IoError::Hdf5)?;
-    let size = dtype.size();
-    macro_rules! try_fixed {
-        ($n:expr) => {
-            if size == $n {
-                if let Ok(v) = ds.read_raw::<hdf5_metno::types::FixedAscii<$n>>() {
-                    return Ok(v.into_iter().map(|s| s.to_string()).collect());
-                }
-            }
-        };
-    }
-    try_fixed!(1);
-    try_fixed!(2);
-    try_fixed!(4);
-    try_fixed!(8);
-    try_fixed!(12);
-    try_fixed!(14);
-    try_fixed!(16);
-    try_fixed!(18);
-    try_fixed!(20);
-    try_fixed!(24);
-    try_fixed!(28);
-    try_fixed!(32);
-    try_fixed!(40);
-    try_fixed!(48);
-    try_fixed!(56);
-    try_fixed!(64);
-    try_fixed!(96);
-    try_fixed!(128);
-    try_fixed!(192);
-    try_fixed!(256);
-
-    Err(IoError::InvalidLayout(format!(
-        "cannot read {name}: fixed-length string of {size} bytes not in dispatch table"
-    )))
 }
 
 /// Transpose a CSC matrix (genes × cells) to CSR (cells × genes).
