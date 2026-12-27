@@ -29,6 +29,9 @@ from polariseq._pp import pp
 def read_10x_h5(path: str, *, lazy: bool = True) -> AnnData | LazyAnnData:
     """Open a 10x Genomics ``.h5`` file, as Cell Ranger writes it.
 
+    The cells are named by their barcodes and the genes by their names; the gene ids (Ensembl) are in
+    ``var['gene_ids']``. A file whose names cannot be read raises an error.
+
     10x files are analyzed in memory. To analyze one out of core, write it to an ``.h5ad`` file
     first (``ps.read_10x_h5(path).write_h5ad("data.h5ad")``) and open that.
 
@@ -60,7 +63,8 @@ def read_10x_mtx(dir: str, *, lazy: bool = True) -> AnnData | LazyAnnData:
     """Open a 10x Genomics matrix folder.
 
     The folder holds ``matrix.mtx``, ``barcodes.tsv`` and ``features.tsv`` (or ``genes.tsv``), plain
-    or gzipped. It is analyzed in memory.
+    or gzipped. The genes are named by their names; the gene ids (Ensembl) are in ``var['gene_ids']``.
+    It is analyzed in memory.
 
     Args:
         dir: The folder.

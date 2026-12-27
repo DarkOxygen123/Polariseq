@@ -411,8 +411,9 @@ class LazyAnnData:
             self._nnz = meta["nnz"]
             self._encoding = "csr"
             self._est_memory_gb = meta["est_memory_gb"]
-            self.obs_names = meta.get("barcodes") or [f"cell_{i}" for i in range(self._n_obs)]
-            self.var_names = meta.get("gene_names") or [f"gene_{i}" for i in range(self._n_vars)]
+            self.obs_names = meta["barcodes"]
+            self.var_names = meta["gene_names"]
+            self.var.update(_gene_ids(meta["gene_ids"]))
         elif source_format == "10x_mtx":
             # .mtx has no fast metadata scan — read the header line only.
             self._scan_mtx_header(source_path)
@@ -474,10 +475,9 @@ class LazyAnnData:
             if fp.exists():
                 opener = gzip.open if str(fp).endswith(".gz") else open
                 with opener(fp, "rt") as f:
-                    self.var_names = [
-                        line.split("\t")[1].strip() if "\t" in line else line.strip()
-                        for line in f
-                    ]
+                    rows = [[v.strip() for v in line.split("\t")] for line in f]
+                self.var_names = [r[1] if len(r) > 1 else r[0] for r in rows]
+                self.var.update(_gene_ids([r[0] for r in rows]))
                 break
         else:
             self.var_names = [f"gene_{i}" for i in range(self._n_vars)]
@@ -956,7 +956,13 @@ def _tenx_dict_to_anndata(result: dict) -> AnnData:
         X=result["matrix"],
         obs_names=result.get("barcodes") or [f"cell_{i}" for i in range(result["n_cells"])],
         var_names=result.get("gene_names") or [f"gene_{i}" for i in range(result["n_genes"])],
+        var=_gene_ids(result["gene_ids"]),
     )
+
+
+def _gene_ids(ids: list[str]) -> dict[str, np.ndarray]:
+    """The ``var`` column of a 10x file's gene ids; none when the file has no ids."""
+    return {"gene_ids": np.asarray(ids, dtype=object)} if ids else {}
 
 
 def _read_h5ad_matrix(path: str, sparse: bool = True) -> Any:

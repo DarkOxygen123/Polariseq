@@ -201,63 +201,20 @@ fn scan_h5ad<'py>(py: Python<'py>, path: &str) -> PyResult<Bound<'py, PyDict>> {
     Ok(dict)
 }
 
-/// Scan 10x .h5 metadata without loading the matrix.
+/// Scan 10x .h5 metadata without loading the matrix: `n_cells`, `n_genes`,
+/// `nnz`, `est_memory_gb`, `barcodes`, `gene_names`, `gene_ids`.
 #[pyfunction]
 fn scan_10x_h5<'py>(py: Python<'py>, path: &str) -> PyResult<Bound<'py, PyDict>> {
-    use hdf5_metno::File;
-
-    let file =
-        File::open(path).map_err(|e| PyRuntimeError::new_err(format!("cannot open: {e}")))?;
-    let matrix = file
-        .group("matrix")
-        .map_err(|e| PyRuntimeError::new_err(format!("no /matrix: {e}")))?;
-
-    // Read shape (tiny dataset — instant).
-    let shape_ds = matrix
-        .dataset("shape")
-        .map_err(|e| PyRuntimeError::new_err(format!("no shape: {e}")))?;
-    let shape: Vec<u64> = shape_ds
-        .read_raw::<u32>()
-        .map(|v| v.into_iter().map(u64::from).collect())
-        .or_else(|_| shape_ds.read_raw::<u64>())
-        .map_err(|e| PyRuntimeError::new_err(format!("cannot read shape: {e}")))?;
-
-    let n_genes = shape.first().copied().unwrap_or(0) as usize;
-    let n_cells = shape.get(1).copied().unwrap_or(0) as usize;
-
-    // Read nnz from data dataset shape (metadata only, no data).
-    let nnz = matrix
-        .dataset("data")
-        .map(|d| d.shape().first().copied().unwrap_or(0))
-        .unwrap_or(0);
-
-    // Read barcodes and gene names.
-    let features = matrix.group("features").ok();
-    let gene_names: Vec<String> = features
-        .and_then(|f| f.dataset("name").ok())
-        .and_then(|d| {
-            d.read_raw::<hdf5_metno::types::VarLenAscii>()
-                .ok()
-                .map(|v| v.into_iter().map(|s| s.to_string()).collect())
-        })
-        .unwrap_or_default();
-    let barcodes: Vec<String> = matrix
-        .dataset("barcodes")
-        .ok()
-        .and_then(|d| {
-            d.read_raw::<hdf5_metno::types::VarLenAscii>()
-                .ok()
-                .map(|v| v.into_iter().map(|s| s.to_string()).collect())
-        })
-        .unwrap_or_default();
-
+    let info = polariseq_io::tenx::scan_10x_h5(path)
+        .map_err(|e| PyRuntimeError::new_err(format!("10x h5 read failed: {e}")))?;
     let dict = PyDict::new(py);
-    dict.set_item("n_cells", n_cells)?;
-    dict.set_item("n_genes", n_genes)?;
-    dict.set_item("nnz", nnz)?;
-    dict.set_item("est_memory_gb", (nnz * 8) as f64 / 1e9)?;
-    dict.set_item("barcodes", barcodes)?;
-    dict.set_item("gene_names", gene_names)?;
+    dict.set_item("n_cells", info.n_cells)?;
+    dict.set_item("n_genes", info.n_genes)?;
+    dict.set_item("nnz", info.nnz)?;
+    dict.set_item("est_memory_gb", (info.nnz * 8) as f64 / 1e9)?;
+    dict.set_item("barcodes", info.barcodes)?;
+    dict.set_item("gene_names", info.gene_names)?;
+    dict.set_item("gene_ids", info.gene_ids)?;
     Ok(dict)
 }
 
@@ -1163,7 +1120,7 @@ fn umap_multilevel_layout<'py>(
 }
 
 /// Wrap a 10x read result as a dict: `matrix` (Rust-owned `SparseMatrix`),
-/// `n_cells`, `n_genes`, `barcodes`, `gene_names`.
+/// `n_cells`, `n_genes`, `barcodes`, `gene_names`, `gene_ids`.
 fn tenx_to_dict(
     py: Python<'_>,
     result: polariseq_io::tenx::TenxData,
@@ -1178,6 +1135,7 @@ fn tenx_to_dict(
     dict.set_item("n_genes", result.n_genes)?;
     dict.set_item("barcodes", result.barcodes)?;
     dict.set_item("gene_names", result.gene_names)?;
+    dict.set_item("gene_ids", result.gene_ids)?;
     Ok(dict)
 }
 
